@@ -1,0 +1,71 @@
+# PE Alert — Daily Market PE Monitor
+
+A serverless daily automated job that checks the Nifty 500 PE ratio against its 5-year historical median every trading morning, and alerts you via Telegram **only when the market PE is down compared to historical baseline**.
+
+## How it works
+
+1. **GitHub Actions** runs automatically every trading morning (Monday–Friday at 09:30 AM IST / 04:00 UTC).
+2. **data_source.py** fetches genuine live PE history directly from `niftyindices.com`.
+3. **evaluator.py** checks freshness, calculates the 5Y median, and determines if current PE is down vs historical baseline.
+4. **Quiet Mode Alerting:** If PE is normal or expensive, it exits silently (no spam). **Only when PE is down vs historical baseline** does it send a Telegram alert with clear tier-based guidance.
+5. A **state commit** logs every run timestamp in GitHub.
+
+## Valuation Tiers & Strategy
+
+| Tier | Valuation vs 5Y Median | Suggested Action |
+|---|---|---|
+| 🟢 **Deep Value** | **≥15% discount** (PE < ~20.0) | Aggressive lump-sum top-up |
+| 🟡 **Mild Value** | **5% to 15% discount** (Current: ~9.1% at PE 21.50) | 1x top-up over normal SIP |
+| ⚪ **Fair Value** | **0% to 5% discount** | Continue normal SIP, no lump sum |
+| 🔴 **Expensive** | **Above median** | Continue normal SIP only, avoid lump sum |
+
+> **⚠️ The 5-Year Rule:** Prior to April 1, 2021, NSE calculated Index PE using **Standalone Earnings** (which spiked to 38–42). On April 1, 2021, NSE switched to **Consolidated Earnings**. Setting `window_years` > 5 corrupts the median with inflated historical figures. The codebase strictly enforces `window_years <= 5`.
+
+## Quick start
+
+```bash
+# Install dependencies
+pip install -r requirements.txt
+
+# Run test suite (17 tests)
+pytest tests/ -v
+
+# Dry run with live market data (no notification credentials required)
+python dry_run.py
+
+# Live production run (sends notification)
+export TELEGRAM_TOKEN=...
+export TELEGRAM_CHAT_ID=...
+cd src && python main.py
+```
+
+## GitHub setup & Security
+
+1. Push this repo to GitHub (Private recommended).
+2. Go to **Settings → Secrets and variables → Actions** and add:
+   - `TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID` (for Telegram)
+   - `WA_PHONE_NUMBER_ID` / `WA_TOKEN` / `WA_TO` (for WhatsApp)
+   - `EMAIL_*` vars (for email)
+3. **Security note:** Never commit tokens or Chat IDs in code, commits, or issue discussions. All credentials are read from environment variables injected by GitHub Secrets.
+4. Enable the workflow. Use **Actions → Monthly PE Alert → Run workflow** for a manual test run.
+
+## Configuration
+
+Edit [`config.yaml`](config.yaml) to change:
+
+| Setting | Default | Notes |
+|---|---|---|
+| `index_name` | NIFTY 500 | Canonical casing mapped automatically |
+| `baseline.method` | median | Median resists outlier rally/crash skew |
+| `baseline.window_years` | 5 | Max 5 years (preserves consolidated PE purity) |
+| `trigger.margin_pct` | 5.0 | Minimum discount to fire alert (avoids whipsaws) |
+| `notify.channels` | [telegram] | `telegram`, `whatsapp`, `email` |
+| `notify.send_status_when_no_alert` | true | Sends monthly update even if fairly valued |
+| `retry.attempts` | 3 | Retries with backoff on network blips |
+| `retry.backoff_seconds` | 5 | Backoff interval between retries |
+
+## Operational Rules for Real Capital (e.g. PPFAS)
+
+1. **2:00 PM IST Mutual Fund Cut-off:** Place orders on Coin/Groww/MFCentral before 2:00 PM IST (with funds cleared before 3:00 PM IST) to lock in that trading day's closing NAV.
+2. **PPFAS Exit Load:** PPFAS charges 2% exit load for redemption within 365 days and 1% between 365 and 730 days. Only deploy money you will not touch for 5+ years.
+3. **Staleness Guard:** If NSE's database stops updating and the latest record is >5 calendar days old, the pipeline alerts an error rather than trading on stale numbers.

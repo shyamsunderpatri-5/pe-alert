@@ -1,0 +1,16 @@
+index_name: "NIFTY 500"
+
+baseline:
+  method: median          # median (recommended) | mean
+  window_years: 5         # Keep <= 5. Prior to April 1, 2021, NSE used Standalone PE (which spiked to 40+), corrupting the median.
+
+trigger:
+  margin_pct: 0.0         # Alert whenever PE is below baseline historical median (current_pe < baseline_pe)
+
+notify:
+  channels: [telegram]    # telegram | whatsapp | email
+  send_status_when_no_alert: false  # Silent when not triggered. ONLY sends an alert when PE is down compared to historical baseline.
+
+retry:
+  attempts: 3
+  backoff_seconds: 5

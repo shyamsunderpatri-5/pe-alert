@@ -1,0 +1,54 @@
+name: Daily Market PE Alert
+
+on:
+  schedule:
+    # 04:00 UTC Monday through Friday = 09:30 AM IST (evaluates previous trading day close)
+    - cron: "0 4 * * 1-5"
+  workflow_dispatch:       # manual test trigger
+
+permissions:
+  contents: write          # needed for the run-log state commit
+
+jobs:
+  pe-alert:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Daily PE Alert Check
+        working-directory: src
+        run: python main.py
+        env:
+          # ---- Telegram ----
+          TELEGRAM_TOKEN:   ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # ---- WhatsApp Cloud API ----
+          WA_PHONE_NUMBER_ID: ${{ secrets.WA_PHONE_NUMBER_ID }}
+          WA_TOKEN:           ${{ secrets.WA_TOKEN }}
+          WA_TO:              ${{ secrets.WA_TO }}
+          # ---- Email (SMTP) ----
+          EMAIL_SMTP_HOST: ${{ secrets.EMAIL_SMTP_HOST }}
+          EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
+          EMAIL_USER:      ${{ secrets.EMAIL_USER }}
+          EMAIL_PASSWORD:  ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_TO:        ${{ secrets.EMAIL_TO }}
+
+      - name: Record run timestamp
+        run: |
+          mkdir -p state
+          date -u +%FT%TZ > state/last_run.txt
+          git config user.name  "pe-alert-bot"
+          git config user.email "pe-alert-bot@users.noreply.github.com"
+          git add state/
+          git diff --cached --quiet || git commit -m "chore: record last run timestamp"
+          git push || true
