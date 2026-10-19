@@ -47,7 +47,8 @@ cd src && python main.py
    - `WA_PHONE_NUMBER_ID` / `WA_TOKEN` / `WA_TO` (for WhatsApp)
    - `EMAIL_*` vars (for email)
 3. **Security note:** Never commit tokens or Chat IDs in code, commits, or issue discussions. All credentials are read from environment variables injected by GitHub Secrets.
-4. Enable the workflow. Use **Actions → Monthly PE Alert → Run workflow** for a manual test run.
+4. Enable the workflow. Use **Actions → Daily Market PE Alert → Run workflow** for a manual test run.
+5. **Local Development Tip:** Because GitHub Actions commits `state/last_run.txt` every weekday morning, always run `git pull --rebase` on your local machine before making edits and pushing new commits.
 
 ## Configuration
 
@@ -58,9 +59,9 @@ Edit [`config.yaml`](config.yaml) to change:
 | `index_name` | NIFTY 500 | Canonical casing mapped automatically |
 | `baseline.method` | median | Median resists outlier rally/crash skew |
 | `baseline.window_years` | 5 | Max 5 years (preserves consolidated PE purity) |
-| `trigger.margin_pct` | 5.0 | Minimum discount to fire alert (avoids whipsaws) |
+| `trigger.margin_pct` | 5.0 | Minimum discount to fire alert (avoids whipsaw on noise) |
 | `notify.channels` | [telegram] | `telegram`, `whatsapp`, `email` |
-| `notify.send_status_when_no_alert` | true | Sends monthly update even if fairly valued |
+| `notify.send_status_when_no_alert` | false | Quiet mode: alerts ONLY when PE is down (≥5% discount) |
 | `retry.attempts` | 3 | Retries with backoff on network blips |
 | `retry.backoff_seconds` | 5 | Backoff interval between retries |
 

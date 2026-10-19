@@ -51,4 +51,5 @@ jobs:
           git config user.email "pe-alert-bot@users.noreply.github.com"
           git add state/
           git diff --cached --quiet || git commit -m "chore: record last run timestamp"
+          git pull --rebase origin main || true
           git push || true
