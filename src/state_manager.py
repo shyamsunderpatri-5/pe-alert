@@ -1,0 +1,86 @@
+"""
+Alert state and monthly cooldown manager.
+
+Tracks sent alerts in `state/alert_state.json` so you receive at most 1 alert per
+calendar month, with an intelligent override if the market drops deeper into
+the DEEP_VALUE tier (>= 15% discount).
+"""
+
+import json
+import logging
+from datetime import date
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# Resolve state file relative to repository root
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_STATE_FILE = _REPO_ROOT / "state" / "alert_state.json"
+
+
+def load_state() -> dict:
+    """Load existing alert state or return an empty dict."""
+    if not _STATE_FILE.exists():
+        return {}
+    try:
+        return json.loads(_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("Could not read %s: %s. Starting fresh.", _STATE_FILE, exc)
+        return {}
+
+
+def should_send_alert(
+    as_of: date,
+    current_tier: str,
+    monthly_cooldown: bool = True,
+    upgrade_on_deep_value: bool = True,
+) -> tuple[bool, str]:
+    """
+    Determine if an alert should be dispatched based on cooldown policy.
+
+    Parameters
+    ----------
+    as_of : Date of the current PE record
+    current_tier : Valuation tier (e.g. "MILD_VALUE" or "DEEP_VALUE")
+    monthly_cooldown : If True, enforce 1 alert per calendar month
+    upgrade_on_deep_value : If True, allow a second alert if market drops into DEEP_VALUE
+
+    Returns
+    -------
+    (should_send, reason)
+    """
+    if not monthly_cooldown:
+        return True, "cooldown_disabled"
+
+    state = load_state()
+    current_month = as_of.strftime("%Y-%m")
+    last_alert_month = state.get("last_alert_month")
+    last_alert_tier = state.get("last_alert_tier")
+
+    # 1. No previous alert in state
+    if not last_alert_month:
+        return True, "initial_alert"
+
+    # 2. New calendar month
+    if current_month != last_alert_month:
+        return True, f"new_month_{current_month}"
+
+    # 3. Same calendar month: check for Deep Value upgrade override
+    if upgrade_on_deep_value and current_tier == "DEEP_VALUE" and last_alert_tier != "DEEP_VALUE":
+        return True, "tier_upgrade_to_deep_value"
+
+    # 4. Same calendar month and no tier upgrade
+    return False, f"monthly_cooldown_active_until_next_month (last sent on {state.get('last_alert_date')})"
+
+
+def record_alert_sent(as_of: date, current_pe: float, current_tier: str) -> None:
+    """Persist the alert timestamp and tier into state/alert_state.json."""
+    _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    state = {
+        "last_alert_month": as_of.strftime("%Y-%m"),
+        "last_alert_date": str(as_of),
+        "last_alert_pe": current_pe,
+        "last_alert_tier": current_tier,
+    }
+    _STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    logger.info("Saved alert state to %s: %s", _STATE_FILE, state)

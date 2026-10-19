@@ -16,6 +16,7 @@ import yaml
 from data_source import fetch_pe_history
 from evaluator import evaluate
 from notifiers import REGISTRY
+from state_manager import record_alert_sent, should_send_alert
 
 logging.basicConfig(
     level=logging.INFO,
@@ -95,15 +96,40 @@ def main() -> None:
             result.valuation_tier,
         )
 
-        # 3. Notify
+        # 3. Notify with Monthly Cooldown & Tier Upgrade Guard
         if result.triggered:
-            logger.info("Trigger condition MET: PE is below historical baseline. Sending alert.")
-            msg = _build_message(result)
-            for ch_name, ch in channels:
-                try:
-                    ch.send(msg)
-                except Exception:
-                    logger.exception("Failed to send via %s", ch_name)
+            cooldown_cfg = cfg.get("cooldown", {})
+            monthly_cd = cooldown_cfg.get("monthly_cooldown", True)
+            upgrade_dv = cooldown_cfg.get("upgrade_on_deep_value", True)
+
+            send_ok, reason = should_send_alert(
+                as_of=result.as_of,
+                current_tier=result.valuation_tier,
+                monthly_cooldown=monthly_cd,
+                upgrade_on_deep_value=upgrade_dv,
+            )
+
+            if send_ok:
+                logger.info("Trigger condition MET (%s): Sending alert.", reason)
+                msg = _build_message(result)
+                if reason == "tier_upgrade_to_deep_value":
+                    msg = "🚨 *MARKET UPGRADE: Dropped deeper into DEEP VALUE zone!*\n\n" + msg
+
+                delivered = False
+                for ch_name, ch in channels:
+                    try:
+                        ch.send(msg)
+                        delivered = True
+                    except Exception:
+                        logger.exception("Failed to send via %s", ch_name)
+
+                if delivered:
+                    record_alert_sent(result.as_of, result.current_pe, result.valuation_tier)
+            else:
+                logger.info(
+                    "Trigger condition met, but alert suppressed by cooldown: %s",
+                    reason,
+                )
         elif cfg["notify"].get("send_status_when_no_alert", False):
             logger.info("Trigger condition not met, but send_status_when_no_alert is enabled. Sending status update.")
             msg = _build_message(result)
@@ -114,7 +140,7 @@ def main() -> None:
                     logger.exception("Failed to send via %s", ch_name)
         else:
             logger.info(
-                "Quiet mode: Current PE (%s) is not below historical baseline (%s). No notification sent.",
+                "Quiet mode: Current PE (%s) is not in value zone (baseline %s). No notification sent.",
                 result.current_pe,
                 result.baseline_pe,
             )

@@ -7,6 +7,10 @@ baseline:
 trigger:
   margin_pct: 5.0         # 5.0% margin of safety: alerts fire only when PE is at least 5% below median (avoids whipsaw on noise)
 
+cooldown:
+  monthly_cooldown: true       # Max 1 alert per calendar month (avoids daily buzzer after deploying monthly capital)
+  upgrade_on_deep_value: true  # Overrides cooldown if market drops deeper into Deep Value (>=15% discount)
+
 notify:
   channels: [telegram]    # telegram | whatsapp | email
   send_status_when_no_alert: false  # Silent when not triggered. ONLY sends an alert when PE is in actionable value zones (>= 5% discount).
