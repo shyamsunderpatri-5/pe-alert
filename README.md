@@ -46,9 +46,10 @@ cd src && python main.py
    - `TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID` (for Telegram)
    - `WA_PHONE_NUMBER_ID` / `WA_TOKEN` / `WA_TO` (for WhatsApp)
    - `EMAIL_*` vars (for email)
-3. **Security note:** Never commit tokens or Chat IDs in code, commits, or issue discussions. All credentials are read from environment variables injected by GitHub Secrets.
-4. Enable the workflow. Use **Actions → Daily Market PE Alert → Run workflow** for a manual test run.
-5. **Local Development Tip:** Because GitHub Actions commits `state/last_run.txt` every weekday morning, always run `git pull --rebase` on your local machine before making edits and pushing new commits.
+3. Go to **Settings → Actions → General → Workflow permissions** and ensure **Read and write permissions** is selected (allows the runner to commit alert state).
+4. **Security note:** Never commit tokens or Chat IDs in code, commits, or issue discussions. Revoke any test tokens via `@BotFather` before entering them in GitHub Secrets.
+5. Enable the workflow. Use **Actions → Daily Market PE Alert → Run workflow** for a manual test run.
+6. **Local Development Tip:** Always run `git pull --rebase` on your local machine before making edits and pushing new commits.
 
 ## Configuration
 

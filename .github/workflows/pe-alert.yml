@@ -46,8 +46,10 @@ jobs:
       - name: Persist state (commits only on alert or monthly keep-alive)
         run: |
           mkdir -p state
-          # Touch keep-alive file only on the 1st of the month to keep repo active without 260 commits/year
-          if [ "$(date +%d)" = "01" ] || [ ! -f state/last_run.txt ]; then
+          # Touch keep-alive once per month on the first trading run of that month
+          # (immune to the 1st of the month falling on a Saturday or Sunday)
+          CURRENT_YM=$(date -u +%Y-%m)
+          if ! grep -q "^$CURRENT_YM" state/last_run.txt 2>/dev/null; then
             date -u +%FT%TZ > state/last_run.txt
           fi
           git config user.name  "pe-alert-bot"
