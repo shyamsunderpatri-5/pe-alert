@@ -16,8 +16,18 @@ import logging
 import os
 import smtplib
 from email.message import EmailMessage
+from pathlib import Path
 
 import requests
+
+try:
+    from dotenv import load_dotenv
+
+    _ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+    if _ENV_PATH.is_file():
+        load_dotenv(_ENV_PATH)
+except ImportError:
+    pass
 
 logger = logging.getLogger(__name__)
 

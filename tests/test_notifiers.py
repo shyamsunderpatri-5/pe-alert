@@ -26,7 +26,9 @@ class TestTelegram:
         assert "fake-token" in call_kwargs.args[0]
         assert call_kwargs.kwargs["json"]["chat_id"] == "12345"
 
-    def test_missing_env_raises(self):
+    def test_missing_env_raises(self, monkeypatch):
+        monkeypatch.delenv("TELEGRAM_TOKEN", raising=False)
+        monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
         with pytest.raises(KeyError):
             Telegram().send("boom")
 

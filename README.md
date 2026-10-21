@@ -27,11 +27,14 @@ A serverless daily automated job that checks the Nifty 500 PE ratio against its 
 # Install dependencies
 pip install -r requirements.txt
 
-# Run test suite (17 tests)
+# Run test suite (21 tests)
 pytest tests/ -v
 
 # Dry run with live market data (no notification credentials required)
 python dry_run.py
+
+# Test email delivery (prompts or reads .env)
+python test_email.py
 
 # Live production run (sends notification)
 export TELEGRAM_TOKEN=...

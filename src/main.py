@@ -6,10 +6,17 @@ It loads config, fetches PE data, evaluates against the baseline, and sends
 notifications through the configured channels.
 """
 
+import argparse
+import io
 import logging
 import sys
 import traceback
 from pathlib import Path
+
+# Force UTF-8 on Windows
+if sys.platform == "win32":
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
 import yaml
 
@@ -17,6 +24,15 @@ from data_source import fetch_pe_history
 from evaluator import evaluate
 from notifiers import REGISTRY
 from state_manager import record_alert_sent, should_send_alert
+
+try:
+    from dotenv import load_dotenv
+
+    _ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+    if _ENV_PATH.is_file():
+        load_dotenv(_ENV_PATH)
+except ImportError:
+    pass
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,6 +69,10 @@ def _build_message(r) -> str:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="PE Alert Orchestration Runner")
+    parser.add_argument("--force", action="store_true", help="Bypass cooldown and force sending alert")
+    cli_args, _ = parser.parse_known_args()
+
     logger.info("Loading config from %s", _CONFIG_PATH)
     cfg = yaml.safe_load(_CONFIG_PATH.read_text())
 
@@ -102,12 +122,15 @@ def main() -> None:
             monthly_cd = cooldown_cfg.get("monthly_cooldown", True)
             upgrade_dv = cooldown_cfg.get("upgrade_on_deep_value", True)
 
-            send_ok, reason = should_send_alert(
-                as_of=result.as_of,
-                current_tier=result.valuation_tier,
-                monthly_cooldown=monthly_cd,
-                upgrade_on_deep_value=upgrade_dv,
-            )
+            if cli_args.force:
+                send_ok, reason = True, "forced_by_user (--force flag)"
+            else:
+                send_ok, reason = should_send_alert(
+                    as_of=result.as_of,
+                    current_tier=result.valuation_tier,
+                    monthly_cooldown=monthly_cd,
+                    upgrade_on_deep_value=upgrade_dv,
+                )
 
             if send_ok:
                 logger.info("Trigger condition MET (%s): Sending alert.", reason)
@@ -115,16 +138,32 @@ def main() -> None:
                 if reason == "tier_upgrade_to_deep_value":
                     msg = "🚨 *MARKET UPGRADE: Dropped deeper into DEEP VALUE zone!*\n\n" + msg
 
+                print("\n" + "=" * 60)
+                print("  GENERATED PE ALERT MESSAGE:")
+                print("=" * 60)
+                print(msg)
+                print("=" * 60 + "\n")
+
                 delivered = False
                 for ch_name, ch in channels:
                     try:
                         ch.send(msg)
                         delivered = True
+                        print(f"✅ Delivered via {ch_name}.")
+                    except KeyError as env_err:
+                        logger.error("Missing required environment variable for %s: %s", ch_name, env_err)
+                        print(f"❌ Could not send via {ch_name}: Missing {env_err} in .env or environment.")
                     except Exception:
                         logger.exception("Failed to send via %s", ch_name)
+                        print(f"❌ Failed to send via {ch_name}.")
 
                 if delivered:
                     record_alert_sent(result.as_of, result.current_pe, result.valuation_tier)
+                else:
+                    print("\nℹ️  Alert message was printed above, but could not be sent to Telegram.")
+                    print("   To receive this on your phone, add your bot token and chat ID into .env:\n")
+                    print("   TELEGRAM_TOKEN=your_bot_token")
+                    print("   TELEGRAM_CHAT_ID=your_chat_id\n")
             else:
                 logger.info(
                     "Trigger condition met, but alert suppressed by cooldown: %s",
