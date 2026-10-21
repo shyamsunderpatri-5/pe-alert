@@ -12,7 +12,7 @@ cooldown:
   upgrade_on_deep_value: true  # Overrides cooldown if market drops deeper into Deep Value (>=15% discount)
 
 notify:
-  channels: [telegram]    # telegram | whatsapp | email
+  channels: [telegram, email]    # telegram | whatsapp | email
   send_status_when_no_alert: false  # Silent when not triggered. ONLY sends an alert when PE is in actionable value zones (>= 5% discount).
 
 retry:
