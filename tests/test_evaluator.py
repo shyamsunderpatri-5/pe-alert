@@ -86,3 +86,12 @@ class TestEvaluate:
         df = _make_df([20, 22, 24])
         with pytest.raises(ValueError, match="Unknown"):
             evaluate(df, "TEST", window_years=5, method="mode")
+
+    def test_history_5d_extracted(self):
+        # Provide 7 days of readings, verify exactly the last 5 are attached to history_5d
+        df = _make_df([25.0, 24.5, 24.0, 23.5, 23.0, 22.5, 22.0])
+        r = evaluate(df, "TEST", window_years=5, margin_pct=5.0)
+        assert len(r.history_5d) == 5
+        pe_vals = [pe for _, pe in r.history_5d]
+        assert pe_vals == [24.0, 23.5, 23.0, 22.5, 22.0]
+        assert r.current_pe == 22.0

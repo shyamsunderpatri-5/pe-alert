@@ -15,15 +15,18 @@ from pathlib import Path
 
 # Force UTF-8 on Windows
 if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 import yaml
 
 from data_source import fetch_pe_history
 from evaluator import evaluate
 from notifiers import REGISTRY
-from state_manager import record_alert_sent, should_send_alert
+from state_manager import load_state, record_alert_sent, should_send_alert
 
 try:
     from dotenv import load_dotenv
@@ -45,10 +48,16 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _CONFIG_PATH = _REPO_ROOT / "config.yaml"
 
 
-def _build_message(r) -> str:
-    """Format an actionable, tier-based alert message for capital deployment."""
+def _build_message(r, is_action_alert: bool = True, allocation_note: str | None = None) -> str:
+    """Format an actionable, tier-based alert message for capital deployment with 5-day history."""
 
-    header = "🟢 *PE BUY ALERT*" if r.triggered else "ℹ️ *MONTHLY PE UPDATE*"
+    if r.triggered and is_action_alert:
+        header = "🟢 *PE BUY ALERT*"
+    elif r.triggered and not is_action_alert:
+        header = "📊 *DAILY MARKET PE UPDATE (BUY ZONE)*"
+    else:
+        header = "📊 *DAILY MARKET PE UPDATE*"
+
     direction = "below" if r.discount_pct >= 0 else "above"
 
     msg_lines = [
@@ -59,11 +68,24 @@ def _build_message(r) -> str:
         f"• *{r.window_years}Y Baseline Median:* {r.baseline_pe}",
         f"• *Valuation Status:* {abs(r.discount_pct)}% {direction} median",
         f"• *Action Guidance:* {r.action_guidance}",
+    ]
+
+    if allocation_note:
+        msg_lines.append(f"• *Monthly Allocation:* {allocation_note}")
+
+    if getattr(r, "history_5d", None):
+        msg_lines.append("")
+        msg_lines.append("📈 *Last 5 Trading Days PE Trend:*")
+        for d, pe in r.history_5d:
+            marker = " (Latest)" if d == r.as_of else ""
+            msg_lines.append(f"  • {d}:  `{pe:.2f}`{marker}")
+
+    msg_lines.extend([
         "",
         "📌 *Execution Notes:*",
         "1. NAV Cutoff: Place orders before 2:00 PM IST on Coin/Groww/MFCentral for same-day NAV.",
         "2. PPFAS Horizon: Exit load applies for 2 years (2% in Year 1, 1% in Year 2). Deploy capital for 5+ years only.",
-    ]
+    ])
 
     return "\n".join(msg_lines)
 
@@ -116,7 +138,14 @@ def main() -> None:
             result.valuation_tier,
         )
 
-        # 3. Notify with Monthly Cooldown & Tier Upgrade Guard
+        # 3. Notify with Daily PE Digest & Monthly Allocation Discipline
+        daily_update = cfg.get("notify", {}).get("daily_update", True)
+        send_status = cfg.get("notify", {}).get("send_status_when_no_alert", False)
+
+        should_deliver = False
+        message_to_send = ""
+        record_state = False
+
         if result.triggered:
             cooldown_cfg = cfg.get("cooldown", {})
             monthly_cd = cooldown_cfg.get("monthly_cooldown", True)
@@ -133,56 +162,60 @@ def main() -> None:
                 )
 
             if send_ok:
-                logger.info("Trigger condition MET (%s): Sending alert.", reason)
-                msg = _build_message(result)
+                logger.info("Trigger condition MET (%s): Sending actionable BUY alert.", reason)
+                msg = _build_message(result, is_action_alert=True)
                 if reason == "tier_upgrade_to_deep_value":
                     msg = "🚨 *MARKET UPGRADE: Dropped deeper into DEEP VALUE zone!*\n\n" + msg
-
-                print("\n" + "=" * 60)
-                print("  GENERATED PE ALERT MESSAGE:")
-                print("=" * 60)
-                print(msg)
-                print("=" * 60 + "\n")
-
-                delivered = False
-                for ch_name, ch in channels:
-                    try:
-                        ch.send(msg)
-                        delivered = True
-                        print(f"✅ Delivered via {ch_name}.")
-                    except KeyError as env_err:
-                        logger.error("Missing required environment variable for %s: %s", ch_name, env_err)
-                        print(f"❌ Could not send via {ch_name}: Missing {env_err} in .env or environment.")
-                    except Exception:
-                        logger.exception("Failed to send via %s", ch_name)
-                        print(f"❌ Failed to send via {ch_name}.")
-
-                if delivered:
-                    record_alert_sent(result.as_of, result.current_pe, result.valuation_tier)
-                else:
-                    print("\nℹ️  Alert message was printed above, but could not be sent to Telegram.")
-                    print("   To receive this on your phone, add your bot token and chat ID into .env:\n")
-                    print("   TELEGRAM_TOKEN=your_bot_token")
-                    print("   TELEGRAM_CHAT_ID=your_chat_id\n")
+                should_deliver = True
+                message_to_send = msg
+                record_state = True
             else:
                 logger.info(
-                    "Trigger condition met, but alert suppressed by cooldown: %s",
+                    "Trigger condition met, but top-up alert suppressed by cooldown: %s",
                     reason,
                 )
-        elif cfg["notify"].get("send_status_when_no_alert", False):
-            logger.info("Trigger condition not met, but send_status_when_no_alert is enabled. Sending status update.")
-            msg = _build_message(result)
+                if daily_update or send_status:
+                    state_info = load_state()
+                    last_date = state_info.get("last_alert_date", "earlier this month")
+                    note = f"Top-up deployed on {last_date}. Continue regular SIP."
+                    msg = _build_message(result, is_action_alert=False, allocation_note=note)
+                    should_deliver = True
+                    message_to_send = msg
+        else:
+            if daily_update or send_status:
+                logger.info("Market not in value zone, sending daily PE status update.")
+                msg = _build_message(result, is_action_alert=False)
+                should_deliver = True
+                message_to_send = msg
+            else:
+                logger.info(
+                    "Quiet mode: Current PE (%s) is not in value zone (baseline %s). No notification sent.",
+                    result.current_pe,
+                    result.baseline_pe,
+                )
+
+        if should_deliver and message_to_send:
+            print("\n" + "=" * 60)
+            print("  GENERATED DAILY PE MESSAGE:")
+            print("=" * 60)
+            print(message_to_send)
+            print("=" * 60 + "\n")
+
+            delivered = False
             for ch_name, ch in channels:
                 try:
-                    ch.send(msg)
+                    ch.send(message_to_send)
+                    delivered = True
+                    print(f"✅ Delivered via {ch_name}.")
+                except KeyError as env_err:
+                    logger.error("Missing required environment variable for %s: %s", ch_name, env_err)
+                    print(f"❌ Could not send via {ch_name}: Missing {env_err} in .env or environment.")
                 except Exception:
                     logger.exception("Failed to send via %s", ch_name)
-        else:
-            logger.info(
-                "Quiet mode: Current PE (%s) is not in value zone (baseline %s). No notification sent.",
-                result.current_pe,
-                result.baseline_pe,
-            )
+                    print(f"❌ Failed to send via {ch_name}.")
+
+            if delivered and record_state:
+                record_alert_sent(result.as_of, result.current_pe, result.valuation_tier)
 
     except Exception as exc:
         # Pipeline error — alert on every channel that works

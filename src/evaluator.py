@@ -112,6 +112,12 @@ def evaluate(
         valuation_tier = "EXPENSIVE"
         action_guidance = "🔴 Expensive (Above median) — Normal SIP only, avoid lump sum."
 
+    # 9. Extract last 5 trading days history for daily reporting
+    history_5d = [
+        (pd.to_datetime(row["DATE"]).date(), round(float(row["pe"]), 2))
+        for _, row in df_sorted.tail(5).iterrows()
+    ]
+
     return EvalResult(
         as_of=as_of_date,
         index_name=index_name,
@@ -123,4 +129,5 @@ def evaluate(
         valuation_tier=valuation_tier,
         action_guidance=action_guidance,
         days_stale=days_stale,
+        history_5d=history_5d,
     )

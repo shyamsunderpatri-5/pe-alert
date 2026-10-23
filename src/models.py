@@ -1,6 +1,6 @@
 """Data models for the PE alert pipeline."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 
@@ -18,3 +18,4 @@ class EvalResult:
     valuation_tier: str  # DEEP_VALUE | MILD_VALUE | FAIR_VALUE | EXPENSIVE
     action_guidance: str
     days_stale: int
+    history_5d: list[tuple[date, float]] = field(default_factory=list)
