@@ -52,11 +52,11 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
     """Format an actionable, tier-based alert message for capital deployment with 5-day history."""
 
     if r.triggered and is_action_alert:
-        header = "🟢 *PE BUY ALERT*"
+        header = "🟢 *PE BUY ALERT (DIP DETECTED)*"
     elif r.triggered and not is_action_alert:
-        header = "📊 *DAILY MARKET PE UPDATE (BUY ZONE)*"
+        header = "📊 *MARKET PE STATUS (BUY ZONE)*"
     else:
-        header = "📊 *DAILY MARKET PE UPDATE*"
+        header = "📊 *MARKET PE STATUS*"
 
     direction = "below" if r.discount_pct >= 0 else "above"
 
@@ -67,11 +67,26 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
         f"• *Current PE:* {r.current_pe}",
         f"• *{r.window_years}Y Baseline Median:* {r.baseline_pe}",
         f"• *Valuation Status:* {abs(r.discount_pct)}% {direction} median",
-        f"• *Action Guidance:* {r.action_guidance}",
+        f"• *Valuation Tier:* `{r.valuation_tier}`",
+        "",
+        "🎯 *STRATEGY 2 DEPLOYMENT GUIDELINES:*",
     ]
 
+    if r.valuation_tier == "DEEP_VALUE":
+        msg_lines.extend([
+            "• *Small Pool (₹10k - ₹15k):* Deploy 100% now.",
+            "• *Large Pool (₹30k - ₹50k+):* 🟢 Deploy remaining 50% reserve now! (Peak market bargain)",
+        ])
+    elif r.valuation_tier == "MILD_VALUE":
+        msg_lines.extend([
+            "• *Small Pool (₹10k - ₹15k):* Deploy 100% on this alert.",
+            "• *Large Pool (₹30k - ₹50k+):* 🟡 Deploy 50% now (Tranche 1). Keep 50% in reserve in case dip deepens into Deep Value.",
+        ])
+    else:
+        msg_lines.append(f"• *Guidance:* {r.action_guidance}")
+
     if allocation_note:
-        msg_lines.append(f"• *Monthly Allocation:* {allocation_note}")
+        msg_lines.append(f"• *Note:* {allocation_note}")
 
     if getattr(r, "history_5d", None):
         msg_lines.append("")
@@ -139,7 +154,7 @@ def main() -> None:
         )
 
         # 3. Notify with Daily PE Digest & Monthly Allocation Discipline
-        daily_update = cfg.get("notify", {}).get("daily_update", True)
+        daily_update = cfg.get("notify", {}).get("daily_update", False)
         send_status = cfg.get("notify", {}).get("send_status_when_no_alert", False)
 
         should_deliver = False
@@ -148,7 +163,8 @@ def main() -> None:
 
         if result.triggered:
             cooldown_cfg = cfg.get("cooldown", {})
-            monthly_cd = cooldown_cfg.get("monthly_cooldown", True)
+            monthly_cd = cooldown_cfg.get("monthly_cooldown", False)
+            cd_days = cooldown_cfg.get("cooldown_days", 7)
             upgrade_dv = cooldown_cfg.get("upgrade_on_deep_value", True)
 
             if cli_args.force:
@@ -158,6 +174,7 @@ def main() -> None:
                     as_of=result.as_of,
                     current_tier=result.valuation_tier,
                     monthly_cooldown=monthly_cd,
+                    cooldown_days=cd_days,
                     upgrade_on_deep_value=upgrade_dv,
                 )
 
@@ -171,13 +188,13 @@ def main() -> None:
                 record_state = True
             else:
                 logger.info(
-                    "Trigger condition met, but top-up alert suppressed by cooldown: %s",
+                    "Trigger condition met, but alert suppressed by dip cooldown: %s",
                     reason,
                 )
                 if daily_update or send_status:
                     state_info = load_state()
-                    last_date = state_info.get("last_alert_date", "earlier this month")
-                    note = f"Top-up deployed on {last_date}. Continue regular SIP."
+                    last_date = state_info.get("last_alert_date", "earlier in this dip")
+                    note = f"Dip alert already sent on {last_date}. Awaiting Deep Value upgrade or next dip cycle."
                     msg = _build_message(result, is_action_alert=False, allocation_note=note)
                     should_deliver = True
                     message_to_send = msg

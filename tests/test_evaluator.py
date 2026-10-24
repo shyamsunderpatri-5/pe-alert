@@ -61,7 +61,7 @@ class TestEvaluate:
         r = evaluate(df, "TEST", window_years=5, margin_pct=5.0)
         assert r.triggered is True
         assert r.valuation_tier == "MILD_VALUE"
-        assert "1x top-up" in r.action_guidance
+        assert "Tranche 1" in r.action_guidance
 
     def test_staleness_guard_raises(self):
         # Data is 10 days old

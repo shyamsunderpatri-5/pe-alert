@@ -64,13 +64,21 @@ Edit [`config.yaml`](config.yaml) to change:
 | `baseline.method` | median | Median resists outlier rally/crash skew |
 | `baseline.window_years` | 5 | Max 5 years (preserves consolidated PE purity) |
 | `trigger.margin_pct` | 5.0 | Minimum discount to fire alert (avoids whipsaw on noise) |
-| `notify.channels` | [telegram] | `telegram`, `whatsapp`, `email` |
-| `notify.send_status_when_no_alert` | false | Quiet mode: alerts ONLY when PE is down (≥5% discount) |
-| `retry.attempts` | 3 | Retries with backoff on network blips |
-| `retry.backoff_seconds` | 5 | Backoff interval between retries |
+| `cooldown.monthly_cooldown` | false | Removed calendar-month restriction (alerts fire whenever market is in a dip) |
+| `cooldown.cooldown_days` | 7 | Minimum days between repeated alerts at the same tier (prevents daily spam in a dip) |
+| `cooldown.upgrade_on_deep_value` | true | Bypasses cooldown immediately when market drops into Deep Value (≥15% discount) |
+| `notify.channels` | [telegram, email] | `telegram`, `whatsapp`, `email` |
+| `notify.daily_update` | false | Disabled daily digest — quiet mode on fair/expensive days; alerts ONLY in a DIP |
 
-## Operational Rules for Real Capital (e.g. PPFAS)
+## Strategy 2 Execution Rules (Capital Deployment)
 
-1. **2:00 PM IST Mutual Fund Cut-off:** Place orders on Coin/Groww/MFCentral before 2:00 PM IST (with funds cleared before 3:00 PM IST) to lock in that trading day's closing NAV.
-2. **PPFAS Exit Load:** PPFAS charges 2% exit load for redemption within 365 days and 1% between 365 and 730 days. Only deploy money you will not touch for 5+ years.
-3. **Staleness Guard:** If NSE's database stops updating and the latest record is >5 calendar days old, the pipeline alerts an error rather than trading on stale numbers.
+When you receive a **🟢 PE BUY ALERT**:
+
+1. **Small Accumulated Pool (₹10,000 – ₹15,000):**
+   * Deploy **100%** on the alert day.
+2. **Large Accumulated Pool (₹30,000 – ₹50,000+):**
+   * **🟡 Mild Value (5% to 15% discount):** Deploy **50%** now (Tranche 1). Keep **50%** in reserve in your bank.
+   * **🟢 Deep Value (≥15% discount):** Deploy the **remaining 50% reserve** now at peak bargain valuation!
+3. **Execution Notes:**
+   * Place orders on Coin/Groww/MFCentral before 2:00 PM IST for same-day closing NAV.
+   * Only deploy capital intended for a 5+ year holding horizon.

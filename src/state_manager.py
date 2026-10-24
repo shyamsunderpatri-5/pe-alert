@@ -32,7 +32,8 @@ def load_state() -> dict:
 def should_send_alert(
     as_of: date,
     current_tier: str,
-    monthly_cooldown: bool = True,
+    monthly_cooldown: bool = False,
+    cooldown_days: int = 0,
     upgrade_on_deep_value: bool = True,
 ) -> tuple[bool, str]:
     """
@@ -43,34 +44,49 @@ def should_send_alert(
     as_of : Date of the current PE record
     current_tier : Valuation tier (e.g. "MILD_VALUE" or "DEEP_VALUE")
     monthly_cooldown : If True, enforce 1 alert per calendar month
+    cooldown_days : If > 0 and monthly_cooldown is False, enforce minimum days between alerts
     upgrade_on_deep_value : If True, allow a second alert if market drops into DEEP_VALUE
 
     Returns
     -------
     (should_send, reason)
     """
-    if not monthly_cooldown:
-        return True, "cooldown_disabled"
-
     state = load_state()
-    current_month = as_of.strftime("%Y-%m")
-    last_alert_month = state.get("last_alert_month")
     last_alert_tier = state.get("last_alert_tier")
+    last_alert_date_str = state.get("last_alert_date")
 
-    # 1. No previous alert in state
-    if not last_alert_month:
-        return True, "initial_alert"
-
-    # 2. New calendar month
-    if current_month != last_alert_month:
-        return True, f"new_month_{current_month}"
-
-    # 3. Same calendar month: check for Deep Value upgrade override
+    # 1. Deep Value upgrade override (always takes priority)
     if upgrade_on_deep_value and current_tier == "DEEP_VALUE" and last_alert_tier != "DEEP_VALUE":
-        return True, "tier_upgrade_to_deep_value"
+        if last_alert_date_str:
+            return True, "tier_upgrade_to_deep_value"
 
-    # 4. Same calendar month and no tier upgrade
-    return False, f"monthly_cooldown_active_until_next_month (last sent on {state.get('last_alert_date')})"
+    # 2. Monthly Cooldown Mode (Legacy)
+    if monthly_cooldown:
+        current_month = as_of.strftime("%Y-%m")
+        last_alert_month = state.get("last_alert_month")
+
+        if not last_alert_month:
+            return True, "initial_alert"
+        if current_month != last_alert_month:
+            return True, f"new_month_{current_month}"
+        return False, f"monthly_cooldown_active_until_next_month (last sent on {last_alert_date_str})"
+
+    # 3. Dip-Based Day Cooldown Mode (Strategy 2)
+    if cooldown_days > 0:
+        if not last_alert_date_str:
+            return True, "initial_alert"
+        try:
+            last_date = date.fromisoformat(last_alert_date_str)
+            days_elapsed = (as_of - last_date).days
+        except Exception:
+            return True, "initial_alert"
+
+        if days_elapsed >= cooldown_days:
+            return True, f"cooldown_elapsed_{days_elapsed}_days"
+        return False, f"dip_cooldown_active_{cooldown_days - days_elapsed}_days_remaining (last sent {last_date})"
+
+    # 4. No cooldown active
+    return True, "cooldown_disabled"
 
 
 def record_alert_sent(as_of: date, current_pe: float, current_tier: str) -> None:

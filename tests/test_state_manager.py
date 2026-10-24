@@ -92,3 +92,49 @@ class TestStateManager:
         )
         assert send_ok is True
         assert "new_month" in reason
+
+    def test_dip_cooldown_suppresses_consecutive_days_and_resets(self, monkeypatch, tmp_path):
+        state_file = tmp_path / "alert_state.json"
+        monkeypatch.setattr(state_manager, "_STATE_FILE", state_file)
+
+        # 1. Alert sent on Oct 19
+        state_manager.record_alert_sent(date(2026, 10, 19), 21.50, "MILD_VALUE")
+
+        # 2. Next day (Oct 20) with cooldown_days=7 -> suppressed!
+        send_ok, reason = state_manager.should_send_alert(
+            as_of=date(2026, 10, 20),
+            current_tier="MILD_VALUE",
+            monthly_cooldown=False,
+            cooldown_days=7,
+        )
+        assert send_ok is False
+        assert "dip_cooldown_active_6_days_remaining" in reason
+
+        # 3. Oct 27 (8 days later) -> allowed without monthly lock!
+        send_ok, reason = state_manager.should_send_alert(
+            as_of=date(2026, 10, 27),
+            current_tier="MILD_VALUE",
+            monthly_cooldown=False,
+            cooldown_days=7,
+        )
+        assert send_ok is True
+        assert "cooldown_elapsed_8_days" in reason
+
+    def test_dip_cooldown_deep_value_override_immediately(self, monkeypatch, tmp_path):
+        state_file = tmp_path / "alert_state.json"
+        monkeypatch.setattr(state_manager, "_STATE_FILE", state_file)
+
+        # Alert sent yesterday for MILD_VALUE
+        state_manager.record_alert_sent(date(2026, 10, 19), 21.50, "MILD_VALUE")
+
+        # Today drops to DEEP_VALUE -> overrides 7-day cooldown immediately!
+        send_ok, reason = state_manager.should_send_alert(
+            as_of=date(2026, 10, 20),
+            current_tier="DEEP_VALUE",
+            monthly_cooldown=False,
+            cooldown_days=7,
+            upgrade_on_deep_value=True,
+        )
+        assert send_ok is True
+        assert reason == "tier_upgrade_to_deep_value"
+

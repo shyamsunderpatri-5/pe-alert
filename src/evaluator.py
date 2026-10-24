@@ -98,19 +98,23 @@ def evaluate(
     discount = (base - current) / base * 100
     triggered = current < base * (1 - margin_pct / 100)
 
-    # 8. Actionable Valuation Tiers
+    # 8. Actionable Valuation Tiers (Strategy 2: Valuation Top-up & Tranche Rules)
     if discount >= 15.0:
         valuation_tier = "DEEP_VALUE"
-        action_guidance = "🟢 Deep Value Zone (≥15% discount) — Consider aggressive top-up."
+        action_guidance = "🟢 Deep Value Zone (≥15% discount) — Large Pool: Deploy remaining 50% reserve now! Peak bargain valuation."
     elif discount >= 5.0:
         valuation_tier = "MILD_VALUE"
-        action_guidance = "🟡 Mildly Undervalued (5% to 15% discount) — Consider 1x top-up."
+        action_guidance = (
+            "🟡 Mild Value Zone (5% to 15% discount) — "
+            "Small Pool (₹10k-₹15k): Deploy 100%. "
+            "Large Pool (₹30k-₹50k+): Deploy 50% now (Tranche 1), keep 50% reserve for Deep Value."
+        )
     elif discount >= 0.0:
         valuation_tier = "FAIR_VALUE"
-        action_guidance = "⚪ Fairly Valued (0% to 5% discount) — Normal SIP, no extra lump sum."
+        action_guidance = "⚪ Fairly Valued (0% to 5% discount) — No dip. Forward cash pool to next month."
     else:
         valuation_tier = "EXPENSIVE"
-        action_guidance = "🔴 Expensive (Above median) — Normal SIP only, avoid lump sum."
+        action_guidance = "🔴 Expensive (Above median) — No dip. Forward cash pool to next month."
 
     # 9. Extract last 5 trading days history for daily reporting
     history_5d = [
