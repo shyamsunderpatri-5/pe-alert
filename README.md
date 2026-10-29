@@ -65,7 +65,7 @@ Edit [`config.yaml`](config.yaml) to change:
 | `baseline.window_years` | 5 | Max 5 years (preserves consolidated PE purity) |
 | `trigger.margin_pct` | 5.0 | Minimum discount to fire alert (avoids whipsaw on noise) |
 | `cooldown.monthly_cooldown` | false | Removed calendar-month restriction (alerts fire whenever market is in a dip) |
-| `cooldown.cooldown_days` | 7 | Minimum days between repeated alerts at the same tier (prevents daily spam in a dip) |
+| `cooldown.cooldown_days` | 3 | Re-alert reminder every 3 days during an ongoing dip |
 | `cooldown.upgrade_on_deep_value` | true | Bypasses cooldown immediately when market drops into Deep Value (≥15% discount) |
 | `notify.channels` | [telegram, email] | `telegram`, `whatsapp`, `email` |
 | `notify.daily_update` | false | Disabled daily digest — quiet mode on fair/expensive days; alerts ONLY in a DIP |

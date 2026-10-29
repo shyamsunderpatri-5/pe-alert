@@ -9,7 +9,7 @@ trigger:
 
 cooldown:
   monthly_cooldown: false      # REMOVED monthly-once limit as requested: alerts fire during dips without calendar-month lock
-  cooldown_days: 7             # Minimum days between repeated alerts at the same tier (prevents daily buzzer during a multi-day dip)
+  cooldown_days: 3             # Re-alert reminder every 3 days during an ongoing dip
   upgrade_on_deep_value: true  # Always overrides cooldown immediately if market drops into Deep Value (Tranche 2)
 
 notify:
