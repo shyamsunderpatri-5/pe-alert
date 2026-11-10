@@ -147,3 +147,4 @@ python gold_alert.py --check-now
 
 - **Month Summary:**
   > Gold month over: November 2026. High ₹11,250/g, Low ₹10,950/g. You bought at ₹10,950/g.
+
