@@ -1,0 +1,40 @@
+name: Daily Gold Price Alert
+
+on:
+  schedule:
+    # 13:00 UTC every day = 18:30 IST (6:30 PM IST after Indian market closes)
+    - cron: "0 13 * * *"
+  workflow_dispatch:       # manual test trigger from GitHub Actions tab
+
+permissions:
+  contents: write          # needed to commit and persist gold_state.json
+
+jobs:
+  gold-alert:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r GE/requirements.txt
+
+      - name: Run Daily Gold Price Check
+        working-directory: GE
+        run: python gold_alert.py --check-now
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+      - name: Persist Gold State
+        run: |
+          git config user.name  "gold-alert-bot"
+          git config user.email "gold-alert-bot@users.noreply.github.com"
+          git add GE/gold_state.json
+          git diff --cached --quiet || (git commit -m "chore: update gold alert state [skip ci]" && git pull --rebase origin main && git push) || true
