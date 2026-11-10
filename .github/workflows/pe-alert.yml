@@ -2,8 +2,11 @@ name: Daily Market PE Alert
 
 on:
   schedule:
-    # 04:00 UTC Monday through Friday = 09:30 AM IST (evaluates previous trading day close)
-    - cron: "0 4 * * 1-5"
+    # 18:00 UTC Sunday through Thursday = 11:30 PM IST same night
+    # Evaluates SAME DAY's closing PE (NSE data available by ~8 PM IST).
+    # Even with GitHub delays of 3-4 hours, alert arrives by early morning,
+    # giving you until 2:00 PM IST next trading day to invest (1-day gap max).
+    - cron: "0 18 * * 0-4"
   workflow_dispatch:       # manual test trigger
 
 permissions:

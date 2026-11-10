@@ -4,7 +4,7 @@ A serverless daily automated job that checks the Nifty 500 PE ratio against its 
 
 ## How it works
 
-1. **GitHub Actions** runs automatically every trading morning (Monday–Friday at 09:30 AM IST / 04:00 UTC).
+1. **GitHub Actions** runs automatically every trading night (Sunday–Thursday at 11:30 PM IST / 18:00 UTC), evaluating that day's market close.
 2. **data_source.py** fetches genuine live PE history directly from `niftyindices.com`.
 3. **evaluator.py** checks freshness, calculates the 5Y median, and determines if current PE is down vs historical baseline.
 4. **Quiet Mode Alerting:** If PE is normal or expensive, it exits silently (no spam). **Only when PE is down vs historical baseline** does it send a Telegram alert with clear tier-based guidance.
