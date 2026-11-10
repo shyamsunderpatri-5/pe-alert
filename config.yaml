@@ -5,7 +5,7 @@ baseline:
   window_years: 5         # Keep <= 5. Prior to April 1, 2021, NSE used Standalone PE (which spiked to 40+), corrupting the median.
 
 trigger:
-  margin_pct: 5.0         # 5.0% margin of safety: alerts fire only when PE is at least 5% below median (Value Dip)
+  margin_pct: 7.0         # 7.0% margin of safety: alerts fire only when PE is at least 7% below median (filters recovery noise, meaningful dips only)
 
 cooldown:
   monthly_cooldown: false      # REMOVED monthly-once limit as requested: alerts fire during dips without calendar-month lock

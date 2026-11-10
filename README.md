@@ -15,8 +15,8 @@ A serverless daily automated job that checks the Nifty 500 PE ratio against its 
 | Tier | Valuation vs 5Y Median | Suggested Action |
 |---|---|---|
 | 🟢 **Deep Value** | **≥15% discount** (PE < ~20.0) | Aggressive lump-sum top-up |
-| 🟡 **Mild Value** | **5% to 15% discount** (Current: ~9.1% at PE 21.50) | 1x top-up over normal SIP |
-| ⚪ **Fair Value** | **0% to 5% discount** | Continue normal SIP, no lump sum |
+| 🟡 **Mild Value** | **7% to 15% discount** | 1x top-up over normal SIP |
+| ⚪ **Fair Value** | **0% to 7% discount** | Continue normal SIP, no lump sum |
 | 🔴 **Expensive** | **Above median** | Continue normal SIP only, avoid lump sum |
 
 > **⚠️ The 5-Year Rule:** Prior to April 1, 2021, NSE calculated Index PE using **Standalone Earnings** (which spiked to 38–42). On April 1, 2021, NSE switched to **Consolidated Earnings**. Setting `window_years` > 5 corrupts the median with inflated historical figures. The codebase strictly enforces `window_years <= 5`.
@@ -63,7 +63,7 @@ Edit [`config.yaml`](config.yaml) to change:
 | `index_name` | NIFTY 500 | Canonical casing mapped automatically |
 | `baseline.method` | median | Median resists outlier rally/crash skew |
 | `baseline.window_years` | 5 | Max 5 years (preserves consolidated PE purity) |
-| `trigger.margin_pct` | 5.0 | Minimum discount to fire alert (avoids whipsaw on noise) |
+| `trigger.margin_pct` | 7.0 | Minimum discount to fire alert (7% filters recovery noise, catches meaningful dips only) |
 | `cooldown.monthly_cooldown` | false | Removed calendar-month restriction (alerts fire whenever market is in a dip) |
 | `cooldown.cooldown_days` | 3 | Re-alert reminder every 3 days during an ongoing dip |
 | `cooldown.upgrade_on_deep_value` | true | Bypasses cooldown immediately when market drops into Deep Value (≥15% discount) |
@@ -77,8 +77,8 @@ When you receive a **🟢 PE BUY ALERT**:
 1. **Small Accumulated Pool (₹10,000 – ₹15,000):**
    * Deploy **100%** on the alert day.
 2. **Large Accumulated Pool (₹30,000 – ₹50,000+):**
-   * **🟡 Mild Value (5% to 15% discount):** Deploy **50%** now (Tranche 1). Keep **50%** in reserve in your bank.
+   * **🟡 Mild Value (7% to 15% discount):** Deploy **50%** now (Tranche 1). Keep **50%** in reserve in your bank.
    * **🟢 Deep Value (≥15% discount):** Deploy the **remaining 50% reserve** now at peak bargain valuation!
 3. **Execution Notes:**
-   * Place orders on Coin/Groww/MFCentral before 2:00 PM IST for same-day closing NAV.
+   * Place orders on Coin/Groww/MFCentral on the **next trading day before 2:00 PM IST** for same-day closing NAV.
    * Only deploy capital intended for a 5+ year holding horizon.

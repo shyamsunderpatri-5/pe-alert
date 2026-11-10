@@ -58,10 +58,17 @@ class TestEvaluate:
         # Test mild value (e.g. 9% discount)
         # Median = 23.64, Current = 21.50 -> discount ~9.1%
         df = _make_df([22.0, 23.0, 23.64, 24.0, 25.0, 21.50])
-        r = evaluate(df, "TEST", window_years=5, margin_pct=5.0)
+        r = evaluate(df, "TEST", window_years=5, margin_pct=7.0)
         assert r.triggered is True
         assert r.valuation_tier == "MILD_VALUE"
         assert "Tranche 1" in r.action_guidance
+
+    def test_shallow_dip_not_triggered_at_7pct(self):
+        # Median ≈ 23.0, Current = 21.90 -> discount ~4.8% (below 7% threshold)
+        df = _make_df([22.0, 23.0, 23.0, 24.0, 24.0, 21.90])
+        r = evaluate(df, "TEST", window_years=5, margin_pct=7.0)
+        assert r.triggered is False
+        assert r.valuation_tier == "FAIR_VALUE"
 
     def test_staleness_guard_raises(self):
         # Data is 10 days old

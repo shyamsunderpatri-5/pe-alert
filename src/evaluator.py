@@ -102,16 +102,16 @@ def evaluate(
     if discount >= 15.0:
         valuation_tier = "DEEP_VALUE"
         action_guidance = "🟢 Deep Value Zone (≥15% discount) — Large Pool: Deploy remaining 50% reserve now! Peak bargain valuation."
-    elif discount >= 5.0:
+    elif discount >= 7.0:
         valuation_tier = "MILD_VALUE"
         action_guidance = (
-            "🟡 Mild Value Zone (5% to 15% discount) — "
+            "🟡 Mild Value Zone (7% to 15% discount) — "
             "Small Pool (₹10k-₹15k): Deploy 100%. "
             "Large Pool (₹30k-₹50k+): Deploy 50% now (Tranche 1), keep 50% reserve for Deep Value."
         )
     elif discount >= 0.0:
         valuation_tier = "FAIR_VALUE"
-        action_guidance = "⚪ Fairly Valued (0% to 5% discount) — No dip. Forward cash pool to next month."
+        action_guidance = "⚪ Fairly Valued (0% to 7% discount) — No dip. Forward cash pool to next month."
     else:
         valuation_tier = "EXPENSIVE"
         action_guidance = "🔴 Expensive (Above median) — No dip. Forward cash pool to next month."

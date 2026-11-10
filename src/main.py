@@ -98,7 +98,7 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
     msg_lines.extend([
         "",
         "📌 *Execution Notes:*",
-        "1. NAV Cutoff: Place orders before 2:00 PM IST on Coin/Groww/MFCentral for same-day NAV.",
+        "1. NAV Cutoff: Place orders on the NEXT TRADING DAY before 2:00 PM IST on Coin/Groww/MFCentral for same-day NAV.",
         "2. PPFAS Horizon: Exit load applies for 2 years (2% in Year 1, 1% in Year 2). Deploy capital for 5+ years only.",
     ])
 
