@@ -1,9 +1,9 @@
 {
   "month": "2026-11",
   "month_high": 11124.63,
-  "month_low": 10669.06,
+  "month_low": 10273.99,
   "start_price": 11124.63,
-  "yesterday_price": 10669.06,
+  "yesterday_price": 10273.99,
   "bought_price": 10730.98,
   "alerts_sent": [
     "buy_alert"
