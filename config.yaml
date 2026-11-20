@@ -5,17 +5,18 @@ baseline:
   window_years: 5         # Keep <= 5. Prior to April 1, 2021, NSE used Standalone PE (which spiked to 40+), corrupting the median.
 
 trigger:
-  margin_pct: 7.0         # 7.0% margin of safety: alerts fire only when PE is at least 7% below median (filters recovery noise, meaningful dips only)
+  margin_pct: 7.0         # 7.0% margin of safety: alerts fire only when PE is at least 7% below median
 
 cooldown:
-  monthly_cooldown: false      # REMOVED monthly-once limit as requested: alerts fire during dips without calendar-month lock
+  monthly_cooldown: false      # No calendar-month lock: alerts fire whenever market is in a dip
   cooldown_days: 3             # Re-alert reminder every 3 days during an ongoing dip
-  upgrade_on_deep_value: true  # Always overrides cooldown immediately if market drops into Deep Value (Tranche 2)
+  upgrade_on_deep_value: true  # Always overrides cooldown immediately if market drops into Deep Value
+  deeper_dip_pct: 1.5          # Send a fresh alert if PE drops 1.5%+ below the last alerted PE (deeper dip)
 
 notify:
   channels: [telegram, email]    # telegram | whatsapp | email
-  daily_update: false            # DISABLED daily digest — notifications sent ONLY when market is in a DIP
-  send_status_when_no_alert: false # Quiet mode on fair / expensive trading days
+  daily_update: true             # ENABLED: Send a daily PE summary every trading day regardless of tier
+  send_status_when_no_alert: true # Send status even on fair/expensive days
 
 retry:
   attempts: 3

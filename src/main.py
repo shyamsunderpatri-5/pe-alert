@@ -166,6 +166,7 @@ def main() -> None:
             monthly_cd = cooldown_cfg.get("monthly_cooldown", False)
             cd_days = cooldown_cfg.get("cooldown_days", 7)
             upgrade_dv = cooldown_cfg.get("upgrade_on_deep_value", True)
+            deeper_dip = cooldown_cfg.get("deeper_dip_pct", 1.5)
 
             if cli_args.force:
                 send_ok, reason = True, "forced_by_user (--force flag)"
@@ -173,9 +174,11 @@ def main() -> None:
                 send_ok, reason = should_send_alert(
                     as_of=result.as_of,
                     current_tier=result.valuation_tier,
+                    current_pe=result.current_pe,
                     monthly_cooldown=monthly_cd,
                     cooldown_days=cd_days,
                     upgrade_on_deep_value=upgrade_dv,
+                    deeper_dip_pct=deeper_dip,
                 )
 
             if send_ok:
@@ -183,6 +186,8 @@ def main() -> None:
                 msg = _build_message(result, is_action_alert=True)
                 if reason == "tier_upgrade_to_deep_value":
                     msg = "🚨 *MARKET UPGRADE: Dropped deeper into DEEP VALUE zone!*\n\n" + msg
+                elif reason.startswith("deeper_dip_detected"):
+                    msg = "📉 *DEEPER DIP ALERT: Market has dropped further!*\n\n" + msg
                 should_deliver = True
                 message_to_send = msg
                 record_state = True

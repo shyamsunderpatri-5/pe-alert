@@ -281,8 +281,9 @@ def process_gold_price(
         messages.append(msg)
         alerts_sent.add("start_of_month")
 
-    # 3. Buy Decision (Only once per month)
+    # 3. Buy Decision (tracks multiple dips — re-alerts when price drops 1.5% more)
     has_bought = (bought_price is not None) or ("buy_alert" in alerts_sent)
+    last_buy_price = st.get("last_buy_price")  # Track last alerted price for deeper dip detection
 
     if not has_bought:
         # Rule A: Dip below month high (1.5%+)
@@ -306,6 +307,7 @@ def process_gold_price(
             messages.append(msg)
             alerts_sent.add("buy_alert")
             st["bought_price"] = today_price
+            st["last_buy_price"] = today_price
             has_bought = True
             logger.info("BUY ALERT triggered! (is_dip=%s, is_one_day_fall=%s)", is_dip, is_one_day_fall)
         elif is_deadline:
@@ -314,8 +316,25 @@ def process_gold_price(
             alerts_sent.add("buy_alert")
             alerts_sent.add("deadline_alert")
             st["bought_price"] = today_price
+            st["last_buy_price"] = today_price
             has_bought = True
             logger.info("DEADLINE BUY ALERT triggered on day %d!", day_of_month)
+
+    else:
+        # Already bought this month — but re-alert if price drops 1.5%+ below the last buy price
+        if last_buy_price is not None and today_price <= last_buy_price * (1.0 - dip_percent / 100.0):
+            deeper_drop_pct = ((last_buy_price - today_price) / last_buy_price) * 100.0
+            overall_drop_pct = ((month_high - today_price) / month_high) * 100.0
+            msg = (
+                f"📉 DEEPER DIP ALERT: Gold 22K is now ₹{round(today_price):,}/g, "
+                f"down {deeper_drop_pct:.1f}% below your last buy at ₹{round(last_buy_price):,}/g "
+                f"(total {overall_drop_pct:.1f}% from month high ₹{round(month_high):,}/g). "
+                f"Consider investing extra if you have funds available!"
+            )
+            messages.append(msg)
+            st["last_buy_price"] = today_price
+            logger.info("DEEPER DIP triggered! Price ₹%.2f vs last buy ₹%.2f (%.1f%% drop)",
+                        today_price, last_buy_price, deeper_drop_pct)
 
     # 4. End of Month Summary (on last day of month)
     if is_last_day and "month_summary" not in alerts_sent:

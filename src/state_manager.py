@@ -32,9 +32,11 @@ def load_state() -> dict:
 def should_send_alert(
     as_of: date,
     current_tier: str,
+    current_pe: float | None = None,
     monthly_cooldown: bool = False,
     cooldown_days: int = 0,
     upgrade_on_deep_value: bool = True,
+    deeper_dip_pct: float = 1.5,
 ) -> tuple[bool, str]:
     """
     Determine if an alert should be dispatched based on cooldown policy.
@@ -43,9 +45,11 @@ def should_send_alert(
     ----------
     as_of : Date of the current PE record
     current_tier : Valuation tier (e.g. "MILD_VALUE" or "DEEP_VALUE")
+    current_pe : Current PE value (used to detect deeper dips)
     monthly_cooldown : If True, enforce 1 alert per calendar month
     cooldown_days : If > 0 and monthly_cooldown is False, enforce minimum days between alerts
     upgrade_on_deep_value : If True, allow a second alert if market drops into DEEP_VALUE
+    deeper_dip_pct : Threshold drop (%) from previous alert PE to trigger a deeper-dip alert
 
     Returns
     -------
@@ -54,11 +58,18 @@ def should_send_alert(
     state = load_state()
     last_alert_tier = state.get("last_alert_tier")
     last_alert_date_str = state.get("last_alert_date")
+    last_alert_pe = state.get("last_alert_pe")
 
     # 1. Deep Value upgrade override (always takes priority)
     if upgrade_on_deep_value and current_tier == "DEEP_VALUE" and last_alert_tier != "DEEP_VALUE":
         if last_alert_date_str:
             return True, "tier_upgrade_to_deep_value"
+
+    # 2. Deeper dip override: If PE has dropped further below last alert PE
+    if last_alert_pe is not None and current_pe is not None and last_alert_date_str:
+        pe_drop = (last_alert_pe - current_pe) / last_alert_pe * 100.0
+        if pe_drop >= deeper_dip_pct:
+            return True, f"deeper_dip_detected (dropped {pe_drop:.1f}% below last alert PE {last_alert_pe})"
 
     # 2. Monthly Cooldown Mode (Legacy)
     if monthly_cooldown:
