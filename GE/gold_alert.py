@@ -298,9 +298,6 @@ def process_gold_price(
             fall_threshold = yesterday_price * (1.0 - one_day_fall_percent / 100.0)
             is_one_day_fall = (today_price <= fall_threshold)
 
-        # Rule C: Deadline alert on the 28th
-        is_deadline = (day_of_month >= deadline_day)
-
         if is_dip or is_one_day_fall:
             drop_pct = ((month_high - today_price) / month_high) * 100.0
             msg = format_buy_alert_msg(today_price, drop_pct, month_high, monthly_amount)
@@ -310,7 +307,32 @@ def process_gold_price(
             st["last_buy_price"] = today_price
             has_bought = True
             logger.info("BUY ALERT triggered! (is_dip=%s, is_one_day_fall=%s)", is_dip, is_one_day_fall)
-        elif is_deadline:
+
+    else:
+        # Already bought this month — re-alert if price drops 1.5%+ from YESTERDAY's price (single-day fall)
+        is_deeper_dip = False
+        if yesterday_price is not None:
+            deeper_threshold = yesterday_price * (1.0 - dip_percent / 100.0)
+            is_deeper_dip = (today_price <= deeper_threshold)
+
+        if is_deeper_dip:
+            drop_from_yesterday_pct = ((yesterday_price - today_price) / yesterday_price) * 100.0
+            overall_drop_pct = ((month_high - today_price) / month_high) * 100.0
+            msg = (
+                f"📉 DEEPER DIP ALERT: Gold 22K is now ₹{round(today_price):,}/g, "
+                f"down {drop_from_yesterday_pct:.1f}% from yesterday's ₹{round(yesterday_price):,}/g "
+                f"(total {overall_drop_pct:.1f}% from month high ₹{round(month_high):,}/g). "
+                f"Consider investing extra if you have funds available!"
+            )
+            messages.append(msg)
+            st["last_buy_price"] = today_price
+            logger.info("DEEPER DIP triggered! Price ₹%.2f vs yesterday ₹%.2f (%.1f%% drop)",
+                        today_price, yesterday_price, drop_from_yesterday_pct)
+
+    # Deadline reminder — fires on 28th+ regardless of whether already bought (separate key)
+    if day_of_month >= deadline_day and "deadline_alert" not in alerts_sent:
+        if not has_bought:
+            # First buy triggered by deadline
             msg = format_deadline_alert_msg(day_of_month, monthly_amount, today_price)
             messages.append(msg)
             alerts_sent.add("buy_alert")
@@ -319,22 +341,17 @@ def process_gold_price(
             st["last_buy_price"] = today_price
             has_bought = True
             logger.info("DEADLINE BUY ALERT triggered on day %d!", day_of_month)
-
-    else:
-        # Already bought this month — but re-alert if price drops 1.5%+ below the last buy price
-        if last_buy_price is not None and today_price <= last_buy_price * (1.0 - dip_percent / 100.0):
-            deeper_drop_pct = ((last_buy_price - today_price) / last_buy_price) * 100.0
-            overall_drop_pct = ((month_high - today_price) / month_high) * 100.0
+        else:
+            # Already bought — send a friendly month-end reminder
             msg = (
-                f"📉 DEEPER DIP ALERT: Gold 22K is now ₹{round(today_price):,}/g, "
-                f"down {deeper_drop_pct:.1f}% below your last buy at ₹{round(last_buy_price):,}/g "
-                f"(total {overall_drop_pct:.1f}% from month high ₹{round(month_high):,}/g). "
-                f"Consider investing extra if you have funds available!"
+                f"📅 Month-end reminder (Day {day_of_month}): You already invested this month "
+                f"at ₹{round(bought_price or today_price):,}/g. "
+                f"Today 22K is ₹{round(today_price):,}/g. "
+                f"Month high: ₹{round(month_high):,}/g."
             )
             messages.append(msg)
-            st["last_buy_price"] = today_price
-            logger.info("DEEPER DIP triggered! Price ₹%.2f vs last buy ₹%.2f (%.1f%% drop)",
-                        today_price, last_buy_price, deeper_drop_pct)
+            alerts_sent.add("deadline_alert")
+            logger.info("DEADLINE REMINDER sent on day %d (already bought).", day_of_month)
 
     # 4. End of Month Summary (on last day of month)
     if is_last_day and "month_summary" not in alerts_sent:
@@ -424,7 +441,7 @@ def run_test_suite() -> bool:
     print("=" * 65 + "\n")
 
     passed = 0
-    total = 6
+    total = 7
 
     # Test 1: Start of Month Message
     st, msgs = process_gold_price(
@@ -509,22 +526,23 @@ def run_test_suite() -> bool:
         "month_low": 12750.0,
         "yesterday_price": 12900.0,
         "bought_price": 12800.0,
-        "alerts_sent": ["start_of_month", "buy_alert"],
+        "alerts_sent": ["start_of_month", "buy_alert", "deadline_alert"],  # deadline already sent
     }
     st, msgs = process_gold_price(
         today_price=12950.0,
         current_date=date(2026, 11, 30),  # Nov 30 is last day of November
         state=st_prev,
     )
-    assert any("Gold month over" in m for m in msgs)
-    assert "High ₹13,200/g" in msgs[0]
-    assert "Low ₹12,750/g" in msgs[0]
-    assert "You bought at ₹12,800/g" in msgs[0]
+    assert any("Gold month over" in m for m in msgs), f"Expected month summary, got {msgs}"
+    summary_msg = next(m for m in msgs if "Gold month over" in m)
+    assert "High ₹13,200/g" in summary_msg
+    assert "Low ₹12,750/g" in summary_msg
+    assert "You bought at ₹12,800/g" in summary_msg
     print("✅ TEST 5: Month-End Summary on Last Day of Month")
     print(f"   Message: \"{msgs[0]}\"\n")
     passed += 1
 
-    # Test 6: Anti-Duplicate Buy Guard (No duplicate buy alert)
+    # Test 6: Deeper Dip after already bought — should fire when price drops 1.5%+ in one day
     st_prev = {
         "month": "2026-11",
         "month_high": 13200.0,
@@ -534,13 +552,35 @@ def run_test_suite() -> bool:
         "alerts_sent": ["start_of_month", "buy_alert"],
     }
     st, msgs = process_gold_price(
-        today_price=12500.0,  # Big crash, but already bought earlier this month!
+        today_price=12500.0,  # 1.96% drop from yesterday 12750 → exceeds 1.5% → DEEPER DIP fires
         current_date=date(2026, 11, 20),
         state=st_prev,
     )
-    assert len(msgs) == 0, f"Expected 0 alerts (already bought), got {msgs}"
-    print("✅ TEST 6: Anti-Duplicate Guard (No second buy alert after buy is done)")
-    print("   Successfully suppressed duplicate alerts.\n")
+    assert len(msgs) == 1, f"Expected 1 DEEPER DIP alert, got {msgs}"
+    assert "DEEPER DIP" in msgs[0], f"Expected DEEPER DIP in message, got: {msgs[0]}"
+    print("✅ TEST 6: Deeper Dip Alert fires when price falls 1.5%+ from yesterday (after already bought)")
+    print(f"   Message: \"{msgs[0]}\"\n")
+    passed += 1
+
+    # Test 7: Deadline REMINDER when already bought (day 29, already bought)
+    st_prev = {
+        "month": "2026-11",
+        "month_high": 13200.0,
+        "month_low": 12750.0,
+        "yesterday_price": 12800.0,
+        "bought_price": 12800.0,
+        "alerts_sent": ["start_of_month", "buy_alert"],
+    }
+    st, msgs = process_gold_price(
+        today_price=12850.0,  # No new dip; day 29 >= deadline 28, already bought
+        current_date=date(2026, 11, 29),
+        state=st_prev,
+    )
+    assert len(msgs) == 1, f"Expected 1 deadline reminder, got {msgs}"
+    assert "Month-end reminder" in msgs[0], f"Expected month-end reminder, got: {msgs[0]}"
+    assert "deadline_alert" in st["alerts_sent"]
+    print("✅ TEST 7: Deadline REMINDER fires on day 29+ even when already bought (no duplicate buy)")
+    print(f"   Message: \"{msgs[0]}\"\n")
     passed += 1
 
     print("=" * 65)
