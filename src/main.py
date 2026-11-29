@@ -53,15 +53,19 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
 
     if r.triggered and is_action_alert:
         header = "🟢 *PE BUY ALERT (DIP DETECTED)*"
+        decision_line = "✅ *Decision: INVEST* (Place order before 2:00 PM IST next trading day)"
     elif r.triggered and not is_action_alert:
-        header = "📊 *MARKET PE STATUS (BUY ZONE)*"
+        header = "📊 *MARKET PE STATUS (BUY ZONE — COOLDOWN)*"
+        decision_line = "⏸️ *Decision: DO NOT INVEST AGAIN TODAY (HOLD)* — Prior alert already sent"
     else:
         header = "📊 *MARKET PE STATUS*"
+        decision_line = "❌ *Decision: DO NOT INVEST TODAY* — Market is not in value zone"
 
     direction = "below" if r.discount_pct >= 0 else "above"
 
     msg_lines = [
         f"{header} ({r.as_of})",
+        decision_line,
         "",
         f"• *Index:* {r.index_name}",
         f"• *Current PE:* {r.current_pe}",
@@ -72,16 +76,21 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
         "🎯 *STRATEGY 2 DEPLOYMENT GUIDELINES:*",
     ]
 
-    if r.valuation_tier == "DEEP_VALUE":
+    if is_action_alert and r.valuation_tier == "DEEP_VALUE":
         msg_lines.extend([
             "• *Small Pool (₹10k - ₹15k):* Deploy 100% now.",
             "• *Large Pool (₹30k - ₹50k+):* 🟢 Deploy remaining 50% reserve now! (Peak market bargain)",
         ])
-    elif r.valuation_tier == "MILD_VALUE":
+    elif is_action_alert and r.valuation_tier == "MILD_VALUE":
         msg_lines.extend([
             "• *Small Pool (₹10k - ₹15k):* Deploy 100% on this alert.",
             "• *Large Pool (₹30k - ₹50k+):* 🟡 Deploy 50% now (Tranche 1). Keep 50% in reserve in case dip deepens into Deep Value.",
         ])
+    elif r.triggered and not is_action_alert:
+        msg_lines.append(
+            f"• *Guidance:* In `{r.valuation_tier}` zone, waiting for deeper dip (1.5%+) or cooldown expiry. "
+            "(Program tracks alerts sent, not your actual order.)"
+        )
     else:
         msg_lines.append(f"• *Guidance:* {r.action_guidance}")
 
@@ -95,12 +104,18 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
             marker = " (Latest)" if d == r.as_of else ""
             msg_lines.append(f"  • {d}:  `{pe:.2f}`{marker}")
 
-    msg_lines.extend([
-        "",
-        "📌 *Execution Notes:*",
-        "1. NAV Cutoff: Place orders on the NEXT TRADING DAY before 2:00 PM IST on Coin/Groww/MFCentral for same-day NAV.",
-        "2. PPFAS Horizon: Exit load applies for 2 years (2% in Year 1, 1% in Year 2). Deploy capital for 5+ years only.",
-    ])
+    if r.triggered and is_action_alert:
+        msg_lines.extend([
+            "",
+            "📌 *Execution Notes:*",
+            "1. NAV Cutoff: Place orders on the NEXT TRADING DAY before 2:00 PM IST on Coin/Groww/MFCentral for same-day NAV.",
+            "2. PPFAS Horizon: Exit load applies for 2 years (2% in Year 1, 1% in Year 2). Deploy capital for 5+ years only.",
+        ])
+    else:
+        msg_lines.extend([
+            "",
+            "📌 *Execution Notes:* No new buy action required today.",
+        ])
 
     return "\n".join(msg_lines)
 

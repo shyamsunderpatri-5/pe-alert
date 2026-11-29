@@ -214,7 +214,7 @@ def format_deadline_alert_msg(day: int, amount: int, price: float) -> str:
 
 def format_month_summary_msg(month_year: str, high: float, low: float, bought_price: float | None) -> str:
     if bought_price:
-        buy_text = f"You bought at ₹{round(bought_price):,}/g."
+        buy_text = f"First buy alert sent at ₹{round(bought_price):,}/g."
     else:
         buy_text = "No buy alert this month."
     return f"Gold month over: {month_year}. High ₹{round(high):,}/g, Low ₹{round(low):,}/g. {buy_text}"
@@ -322,14 +322,14 @@ def process_gold_price(
                 f"📉 DEEPER DIP ALERT: Gold 22K is now ₹{round(today_price):,}/g, "
                 f"down {drop_from_yesterday_pct:.1f}% from yesterday's ₹{round(yesterday_price):,}/g "
                 f"(total {overall_drop_pct:.1f}% from month high ₹{round(month_high):,}/g). "
-                f"Consider investing extra if you have funds available!"
+                f"Decision: BUY / INVEST TODAY (good dip to invest, or add extra if you already bought this month)!"
             )
             messages.append(msg)
             st["last_buy_price"] = today_price
             logger.info("DEEPER DIP triggered! Price ₹%.2f vs yesterday ₹%.2f (%.1f%% drop)",
                         today_price, yesterday_price, drop_from_yesterday_pct)
 
-    # Deadline reminder — fires on 28th+ regardless of whether already bought (separate key)
+    # Deadline reminder — fires on 28th+ regardless of whether a buy alert already fired (separate key)
     if day_of_month >= deadline_day and "deadline_alert" not in alerts_sent:
         if not has_bought:
             # First buy triggered by deadline
@@ -342,16 +342,21 @@ def process_gold_price(
             has_bought = True
             logger.info("DEADLINE BUY ALERT triggered on day %d!", day_of_month)
         else:
-            # Already bought — send a friendly month-end reminder
+            # A buy alert already fired earlier — remind without assuming user actually placed the order
+            alert_note = (
+                f"A BUY ALERT was sent earlier this month at ₹{round(bought_price):,}/g"
+                if bought_price is not None
+                else "A BUY ALERT was already sent earlier this month"
+            )
             msg = (
-                f"📅 Month-end reminder (Day {day_of_month}): You already invested this month "
-                f"at ₹{round(bought_price or today_price):,}/g. "
-                f"Today 22K is ₹{round(today_price):,}/g. "
-                f"Month high: ₹{round(month_high):,}/g."
+                f"📅 Month-end reminder (Day {day_of_month}): {alert_note} "
+                f"(program only tracks alerts sent, not your actual order). "
+                f"If you already invested, no action needed; if not, invest your ₹{monthly_amount:,} before month-end. "
+                f"Today 22K is ₹{round(today_price):,}/g. Month high: ₹{round(month_high):,}/g."
             )
             messages.append(msg)
             alerts_sent.add("deadline_alert")
-            logger.info("DEADLINE REMINDER sent on day %d (already bought).", day_of_month)
+            logger.info("DEADLINE REMINDER sent on day %d (prior alert recorded).", day_of_month)
 
     # 4. End of Month Summary (on last day of month)
     if is_last_day and "month_summary" not in alerts_sent:
@@ -361,20 +366,43 @@ def process_gold_price(
 
     # 5. Daily Status — always send a quiet summary if no other message was generated today
     if not messages:
-        bought_note = f"Already invested this month at ₹{round(bought_price):,}/g." if has_bought else "No buy yet this month."
+        if has_bought:
+            price_note = f" at ₹{round(bought_price):,}/g" if bought_price is not None else ""
+            bought_note = (
+                f"BUY ALERT was sent earlier this month{price_note} "
+                f"(program only tracks alerts sent, not your actual order)."
+            )
+        else:
+            bought_note = "No buy alert sent yet this month."
+
         if yesterday_price is not None:
             change_pct = ((today_price - yesterday_price) / yesterday_price) * 100.0
             arrow = "▲" if change_pct >= 0 else "▼"
             change_str = f"{arrow}{abs(change_pct):.1f}% from yesterday"
         else:
             change_str = "first check this month"
-        dip_threshold_val = round(month_high * (1.0 - dip_percent / 100.0))
+
+        if not has_bought:
+            dip_threshold_val = round(month_high * (1.0 - dip_percent / 100.0))
+            fall_threshold_val = round(today_price * (1.0 - one_day_fall_percent / 100.0))
+            trigger_line = (
+                f"Buy triggers below: ₹{dip_threshold_val:,}/g ({dip_percent}% below high) "
+                f"or ₹{fall_threshold_val:,}/g ({one_day_fall_percent}% 1-day fall from today)"
+            )
+        else:
+            deeper_threshold_val = round(today_price * (1.0 - dip_percent / 100.0))
+            trigger_line = (
+                f"Next deeper-dip alert triggers below: ₹{deeper_threshold_val:,}/g "
+                f"({dip_percent}% 1-day drop from today's ₹{round(today_price):,}/g)"
+            )
+
         status_msg = (
             f"📋 Gold Daily Update — {now.strftime('%d %b %Y')}\n"
+            f"Decision: ❌ DO NOT BUY TODAY (no dip rule triggered)\n"
             f"22K Price: ₹{round(today_price):,}/g ({change_str})\n"
             f"Month High: ₹{round(month_high):,}/g | Low: ₹{round(month_low):,}/g\n"
-            f"Buy triggers at: ₹{dip_threshold_val:,}/g (1.5% below high) or 1% single-day fall\n"
-            f"Status: {bought_note} NOT a buy day today."
+            f"{trigger_line}\n"
+            f"Alert History: {bought_note}"
         )
         messages.append(status_msg)
 
@@ -460,7 +488,7 @@ def run_test_suite() -> bool:
     print("=" * 65 + "\n")
 
     passed = 0
-    total = 7
+    total = 9
 
     # Test 1: Start of Month Message
     st, msgs = process_gold_price(
@@ -556,7 +584,7 @@ def run_test_suite() -> bool:
     summary_msg = next(m for m in msgs if "Gold month over" in m)
     assert "High ₹13,200/g" in summary_msg
     assert "Low ₹12,750/g" in summary_msg
-    assert "You bought at ₹12,800/g" in summary_msg
+    assert "First buy alert sent at ₹12,800/g" in summary_msg
     print("✅ TEST 5: Month-End Summary on Last Day of Month")
     print(f"   Message: \"{msgs[0]}\"\n")
     passed += 1
@@ -581,7 +609,7 @@ def run_test_suite() -> bool:
     print(f"   Message: \"{msgs[0]}\"\n")
     passed += 1
 
-    # Test 7: Deadline REMINDER when already bought (day 29, already bought)
+    # Test 7: Deadline REMINDER when buy_alert already fired earlier (day 29)
     st_prev = {
         "month": "2026-11",
         "month_high": 13200.0,
@@ -591,14 +619,58 @@ def run_test_suite() -> bool:
         "alerts_sent": ["start_of_month", "buy_alert"],
     }
     st, msgs = process_gold_price(
-        today_price=12850.0,  # No new dip; day 29 >= deadline 28, already bought
+        today_price=12850.0,  # No new dip; day 29 >= deadline 28
         current_date=date(2026, 11, 29),
         state=st_prev,
     )
     assert len(msgs) == 1, f"Expected 1 deadline reminder, got {msgs}"
     assert "Month-end reminder" in msgs[0], f"Expected month-end reminder, got: {msgs[0]}"
+    assert "tracks alerts sent, not your actual order" in msgs[0]
     assert "deadline_alert" in st["alerts_sent"]
-    print("✅ TEST 7: Deadline REMINDER fires on day 29+ even when already bought (no duplicate buy)")
+    print("✅ TEST 7: Deadline REMINDER fires on day 29+ without claiming user bought")
+    print(f"   Message: \"{msgs[0]}\"\n")
+    passed += 1
+
+    # Test 8: Daily Update on quiet day (no buy alert sent yet)
+    st_prev = {
+        "month": "2026-11",
+        "month_high": 13000.0,
+        "month_low": 12950.0,
+        "yesterday_price": 12950.0,
+        "bought_price": None,
+        "alerts_sent": ["start_of_month"],
+    }
+    st, msgs = process_gold_price(
+        today_price=12960.0,
+        current_date=date(2026, 11, 10),
+        state=st_prev,
+    )
+    assert len(msgs) == 1
+    assert "DO NOT BUY TODAY" in msgs[0]
+    assert "No buy alert sent yet this month" in msgs[0]
+    print("✅ TEST 8: Daily Update clearly says DO NOT BUY TODAY on quiet day")
+    print(f"   Message: \"{msgs[0]}\"\n")
+    passed += 1
+
+    # Test 9: Daily Update on quiet day AFTER earlier buy alert
+    st_prev = {
+        "month": "2026-11",
+        "month_high": 11124.63,
+        "month_low": 9681.25,
+        "yesterday_price": 9994.26,
+        "bought_price": 10730.98,
+        "alerts_sent": ["buy_alert", "deadline_alert"],
+    }
+    st, msgs = process_gold_price(
+        today_price=10010.0,
+        current_date=date(2026, 11, 29),
+        state=st_prev,
+    )
+    assert len(msgs) == 1
+    assert "DO NOT BUY TODAY" in msgs[0]
+    assert "tracks alerts sent, not your actual order" in msgs[0]
+    assert "deeper-dip alert triggers below" in msgs[0]
+    print("✅ TEST 9: Daily Update after prior alert shows deeper-dip trigger & honest history note")
     print(f"   Message: \"{msgs[0]}\"\n")
     passed += 1
 
