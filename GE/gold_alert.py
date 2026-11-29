@@ -359,6 +359,25 @@ def process_gold_price(
         messages.append(msg)
         alerts_sent.add("month_summary")
 
+    # 5. Daily Status — always send a quiet summary if no other message was generated today
+    if not messages:
+        bought_note = f"Already invested this month at ₹{round(bought_price):,}/g." if has_bought else "No buy yet this month."
+        if yesterday_price is not None:
+            change_pct = ((today_price - yesterday_price) / yesterday_price) * 100.0
+            arrow = "▲" if change_pct >= 0 else "▼"
+            change_str = f"{arrow}{abs(change_pct):.1f}% from yesterday"
+        else:
+            change_str = "first check this month"
+        dip_threshold_val = round(month_high * (1.0 - dip_percent / 100.0))
+        status_msg = (
+            f"📋 Gold Daily Update — {now.strftime('%d %b %Y')}\n"
+            f"22K Price: ₹{round(today_price):,}/g ({change_str})\n"
+            f"Month High: ₹{round(month_high):,}/g | Low: ₹{round(month_low):,}/g\n"
+            f"Buy triggers at: ₹{dip_threshold_val:,}/g (1.5% below high) or 1% single-day fall\n"
+            f"Status: {bought_note} NOT a buy day today."
+        )
+        messages.append(status_msg)
+
     # Record yesterday's price for next run
     st["yesterday_price"] = today_price
     st["alerts_sent"] = sorted(list(alerts_sent))
