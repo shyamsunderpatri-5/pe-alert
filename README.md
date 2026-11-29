@@ -4,11 +4,12 @@ A serverless daily automated job that checks the Nifty 500 PE ratio against its 
 
 ## How it works
 
-1. **GitHub Actions** runs automatically every trading night (Sunday–Thursday at 11:30 PM IST / 18:00 UTC), evaluating that day's market close.
+1. **GitHub Actions** runs automatically every trading night (**Monday–Friday at 11:30 PM IST / 18:00 UTC**, cron `0 18 * * 1-5`), evaluating that day's market close.
 2. **data_source.py** fetches genuine live PE history directly from `niftyindices.com`.
-3. **evaluator.py** checks freshness, calculates the 5Y median, and determines if current PE is down vs historical baseline.
-4. **Quiet Mode Alerting:** If PE is normal or expensive, it exits silently (no spam). **Only when PE is down vs historical baseline** does it send a Telegram alert with clear tier-based guidance.
-5. A **state commit** logs every run timestamp in GitHub.
+3. **evaluator.py** checks freshness (data must be ≤3 trading days old, IST), drops NaN/duplicate/non-positive PE rows, enforces a hard `>= 2021-04-01` consolidated-PE floor, calculates the 5Y median, and computes `discount % = (median − current) / median × 100`.
+4. **Alerting:** BUY alerts fire only when discount ≥ `margin_pct` (7%), with a 3-day cooldown; Deep Value (≥15%) and deeper dips (≥1.5% below last alerted PE) bypass the cooldown. With `daily_update: true` a status message is sent on other days.
+5. **Never silent on failure:** HTTP 403/timeouts, NSE schema changes, truncated data, or stale PE dates always send an explicit `PE alert job FAILED` message (Telegram falls back to plain text if Markdown is rejected) and fail the GitHub run. If every channel fails, the run fails and alert state is not recorded.
+6. A **state commit** persists alert state; it is skipped when unchanged and retries `pull --rebase` + push up to 5 times, failing the job loudly instead of silently dropping state.
 
 ## Valuation Tiers & Strategy
 
@@ -27,7 +28,7 @@ A serverless daily automated job that checks the Nifty 500 PE ratio against its 
 # Install dependencies
 pip install -r requirements.txt
 
-# Run test suite (22 tests)
+# Run test suite (88 tests, incl. GE gold-alert tests)
 pytest tests/ -v
 
 # Dry run with live market data (no notification credentials required)
@@ -68,7 +69,7 @@ Edit [`config.yaml`](config.yaml) to change:
 | `cooldown.cooldown_days` | 3 | Re-alert reminder every 3 days during an ongoing dip |
 | `cooldown.upgrade_on_deep_value` | true | Bypasses cooldown immediately when market drops into Deep Value (≥15% discount) |
 | `notify.channels` | [telegram, email] | `telegram`, `whatsapp`, `email` |
-| `notify.daily_update` | false | Disabled daily digest — quiet mode on fair/expensive days; alerts ONLY in a DIP |
+| `notify.daily_update` | true | Daily PE status on every trading day; set `false` (and `send_status_when_no_alert: false`) for quiet mode. Errors are ALWAYS alerted |
 
 ## Strategy 2 Execution Rules (Capital Deployment)
 

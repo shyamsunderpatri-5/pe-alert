@@ -63,4 +63,4 @@ class TestEmail:
 
         Email().send("test email alert")
 
-        mock_smtp_cls.assert_called_once_with("smtp.example.com", 587)
+        mock_smtp_cls.assert_called_once_with("smtp.example.com", 587, timeout=30)

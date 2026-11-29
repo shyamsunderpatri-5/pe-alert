@@ -8,6 +8,7 @@ the DEEP_VALUE tier (>= 15% discount).
 
 import json
 import logging
+import os
 from datetime import date
 from pathlib import Path
 
@@ -66,8 +67,12 @@ def should_send_alert(
             return True, "tier_upgrade_to_deep_value"
 
     # 2. Deeper dip override: If PE has dropped further below last alert PE
-    if last_alert_pe is not None and current_pe is not None and last_alert_date_str:
-        pe_drop = (last_alert_pe - current_pe) / last_alert_pe * 100.0
+    try:
+        last_alert_pe = float(last_alert_pe) if last_alert_pe is not None else None
+    except (TypeError, ValueError):
+        last_alert_pe = None
+    if last_alert_pe and last_alert_pe > 0 and current_pe is not None and last_alert_date_str:
+        pe_drop = round((last_alert_pe - current_pe) / last_alert_pe * 100.0, 6)
         if pe_drop >= deeper_dip_pct:
             return True, f"deeper_dip_detected (dropped {pe_drop:.1f}% below last alert PE {last_alert_pe})"
 
@@ -109,5 +114,8 @@ def record_alert_sent(as_of: date, current_pe: float, current_tier: str) -> None
         "last_alert_pe": current_pe,
         "last_alert_tier": current_tier,
     }
-    _STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    # Atomic write: a crash mid-write can never leave a truncated/corrupt state file
+    tmp = _STATE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(tmp, _STATE_FILE)
     logger.info("Saved alert state to %s: %s", _STATE_FILE, state)

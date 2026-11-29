@@ -63,11 +63,17 @@ class Telegram(Notifier):
         token = os.environ["TELEGRAM_TOKEN"]
         chat_id = os.environ["TELEGRAM_CHAT_ID"]
 
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
         resp = requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
+            url,
             json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"},
             timeout=20,
         )
+        if resp.status_code == 400:
+            # Telegram rejects messages whose Markdown can't be parsed (e.g. an error
+            # text containing '_' or '*'). Retry as plain text so alerts are never lost.
+            logger.warning("Telegram rejected Markdown (400); retrying as plain text.")
+            resp = requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=20)
         resp.raise_for_status()
         logger.info("Telegram message sent.")
 
@@ -156,12 +162,12 @@ class Email(Notifier):
         to = os.environ["EMAIL_TO"]
 
         msg = EmailMessage()
-        msg["Subject"] = "Monthly PE Alert"
+        msg["Subject"] = "PE Alert" if "FAILED" not in text else "PE Alert - JOB FAILED"
         msg["From"] = user
         msg["To"] = to
         msg.set_content(text)
 
-        with smtplib.SMTP(host, port) as smtp:
+        with smtplib.SMTP(host, port, timeout=30) as smtp:
             smtp.starttls()
             smtp.login(user, password)
             smtp.send_message(msg)

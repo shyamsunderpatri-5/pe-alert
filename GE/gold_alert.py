@@ -16,9 +16,10 @@ Buy rules (exact math):
 
 import argparse
 import calendar
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import sys
@@ -61,6 +62,46 @@ DEADLINE_DAY = int(os.getenv("DEADLINE_DAY", "28"))
 CHECK_TIME = os.getenv("CHECK_TIME", "18:30")
 RETRY_GAP_SECONDS = int(os.getenv("RETRY_GAP_SECONDS", "300"))
 
+# IST is a fixed UTC+05:30 offset (no DST): identical on Windows and UTC Linux, no tzdata needed
+IST = timezone(timedelta(hours=5, minutes=30))
+
+# Sanity bounds — reject null/0/absurd API values BEFORE they can mutate state or fake a dip
+USD_OZ_MIN, USD_OZ_MAX = 500.0, 20000.0       # gold spot, USD per troy oz
+USD_INR_MIN, USD_INR_MAX = 50.0, 200.0        # FX rate
+INR_22K_MIN, INR_22K_MAX = 1000.0, 100000.0   # 22K INR per gram
+MAX_DAILY_MOVE_PCT = float(os.getenv("MAX_DAILY_MOVE_PCT", "15"))  # bigger 1-day jump = bad data
+TROY_OZ_GRAMS = 31.1035
+PURITY_22K = 0.916
+_EPS = 1e-6
+
+
+def today_ist() -> date:
+    """Current calendar date in India, independent of the host timezone."""
+    return datetime.now(IST).date()
+
+
+def _lte(a: float, b: float) -> bool:
+    """Float-safe a <= b (tolerates representation noise like 12805.000000000002)."""
+    return a <= b + _EPS
+
+
+def _is_finite_number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def is_valid_22k_price(p) -> bool:
+    try:
+        p = float(p)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(p) and INR_22K_MIN <= p <= INR_22K_MAX
+
+
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
 # Telegram credentials (supports TELEGRAM_BOT_TOKEN and TELEGRAM_TOKEN)
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
@@ -100,28 +141,38 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
 # ---------------------------------------------------------------------------
 
 def fetch_usd_gold_oz() -> float:
-    """Fetch gold spot price in USD per troy ounce from gold-api.com."""
+    """Fetch gold spot price in USD per troy ounce from gold-api.com (validated)."""
     url = "https://api.gold-api.com/price/XAU"
     resp = requests.get(url, timeout=20)
     resp.raise_for_status()
     data = resp.json()
-    price = data.get("price")
-    if price is None:
+    price = data.get("price") if isinstance(data, dict) else None
+    try:
+        price = float(price)
+    except (TypeError, ValueError):
         raise ValueError(f"Invalid response from gold-api: {data}")
-    return float(price)
+    if not (math.isfinite(price) and USD_OZ_MIN <= price <= USD_OZ_MAX):
+        raise ValueError(f"gold-api returned implausible XAU price: {price}")
+    return price
 
 
 def fetch_usd_inr_rate() -> float:
-    """Fetch USD-INR exchange rate from open.er-api.com."""
+    """Fetch USD-INR exchange rate from open.er-api.com (validated)."""
     url = "https://open.er-api.com/v6/latest/USD"
     resp = requests.get(url, timeout=20)
     resp.raise_for_status()
     data = resp.json()
-    rates = data.get("rates", {})
+    if not isinstance(data, dict) or data.get("result", "success") != "success":
+        raise ValueError(f"FX API error response: {data}")
+    rates = data.get("rates") or {}
     inr = rates.get("INR")
-    if inr is None:
+    try:
+        inr = float(inr)
+    except (TypeError, ValueError):
         raise ValueError("INR exchange rate missing from FX response")
-    return float(inr)
+    if not (math.isfinite(inr) and USD_INR_MIN <= inr <= USD_INR_MAX):
+        raise ValueError(f"FX API returned implausible USDINR rate: {inr}")
+    return inr
 
 
 def calculate_22k_inr_per_gram(usd_oz: float, usd_inr: float) -> tuple[float, float]:
@@ -129,18 +180,23 @@ def calculate_22k_inr_per_gram(usd_oz: float, usd_inr: float) -> tuple[float, fl
     Convert USD/oz to INR/g:
     1 troy ounce = 31.1035 grams
     24K INR/g = usd_oz * usd_inr / 31.1035
-    22K INR/g = 24K * 0.916
+    22K INR/g = 24K * 0.916   (computed from the UNROUNDED 24K value)
     """
-    price_24k = (usd_oz * usd_inr) / 31.1035
-    price_22k = price_24k * 0.916
+    price_24k = (usd_oz * usd_inr) / TROY_OZ_GRAMS
+    price_22k = price_24k * PURITY_22K
     return round(price_24k, 2), round(price_22k, 2)
 
 
-def get_live_gold_price(retries: int = 3, retry_gap_sec: int = 300) -> tuple[float, float]:
+def get_live_gold_price(
+    retries: int = 3,
+    retry_gap_sec: int = RETRY_GAP_SECONDS,
+    reference_price: float | None = None,
+) -> tuple[float, float]:
     """
-    Fetch 24K and 22K prices with retry logic.
-    Retries up to 3 times with gap. If all attempts fail, sends a failure alert
-    to Telegram without crashing.
+    Fetch 24K and 22K prices with retry logic and sanity checks.
+    Retries up to 3 times with gap. Prices outside sane bounds, or a 1-day move larger
+    than MAX_DAILY_MOVE_PCT vs reference_price, are rejected as bad data (never a fake dip).
+    If all attempts fail, sends a failure alert to Telegram and raises RuntimeError.
     """
     last_err: Exception | None = None
     for attempt in range(1, retries + 1):
@@ -149,6 +205,15 @@ def get_live_gold_price(retries: int = 3, retry_gap_sec: int = 300) -> tuple[flo
             usd_oz = fetch_usd_gold_oz()
             usd_inr = fetch_usd_inr_rate()
             p24k, p22k = calculate_22k_inr_per_gram(usd_oz, usd_inr)
+            if not is_valid_22k_price(p22k):
+                raise ValueError(f"Computed 22K price out of sane range: {p22k}")
+            if reference_price is not None and is_valid_22k_price(reference_price):
+                move_pct = abs(p22k - reference_price) / reference_price * 100.0
+                if move_pct > MAX_DAILY_MOVE_PCT:
+                    raise ValueError(
+                        f"Suspicious 1-day move of {move_pct:.1f}% (₹{reference_price:.2f} -> ₹{p22k:.2f}); "
+                        f"exceeds {MAX_DAILY_MOVE_PCT}% sanity limit"
+                    )
             logger.info("Spot: USD $%.2f/oz | USDINR: %.2f | 24K: ₹%.2f/g | 22K: ₹%.2f/g",
                         usd_oz, usd_inr, p24k, p22k)
             return p24k, p22k
@@ -159,7 +224,7 @@ def get_live_gold_price(retries: int = 3, retry_gap_sec: int = 300) -> tuple[flo
                 logger.info("Waiting %d seconds before next attempt...", retry_gap_sec)
                 time.sleep(retry_gap_sec)
 
-    fail_msg = "Gold price check failed today, will try again tomorrow"
+    fail_msg = f"Gold price check failed today, will try again tomorrow. (Reason: {last_err})"
     logger.error("All %d price fetch attempts failed: %s. Sending notification.", retries, last_err)
     send_telegram(fail_msg)
     raise RuntimeError(f"Could not fetch gold price after {retries} attempts: {last_err}")
@@ -170,20 +235,31 @@ def get_live_gold_price(retries: int = 3, retry_gap_sec: int = 300) -> tuple[flo
 # ---------------------------------------------------------------------------
 
 def load_state(filepath: Path = _STATE_FILE) -> dict:
-    """Load persistent state from JSON file."""
+    """Load persistent state from JSON file. A corrupt file is backed up, not silently lost."""
     if not filepath.exists():
         return {}
     try:
-        return json.loads(filepath.read_text(encoding="utf-8"))
+        data = json.loads(filepath.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("state root is not a JSON object")
+        return data
     except Exception as exc:
-        logger.warning("Could not read %s: %s. Starting fresh.", filepath, exc)
+        backup = filepath.with_suffix(".corrupt.json")
+        try:
+            filepath.replace(backup)
+        except OSError:
+            pass
+        logger.error("Could not read %s: %s. Backed up to %s and starting fresh.", filepath, exc, backup)
+        send_telegram(f"⚠️ Gold alert state file was corrupt ({exc}); starting fresh this month.")
         return {}
 
 
 def save_state(state: dict, filepath: Path = _STATE_FILE) -> None:
-    """Save persistent state to JSON file."""
+    """Atomically save persistent state to JSON (no truncated file on crash)."""
     filepath.parent.mkdir(parents=True, exist_ok=True)
-    filepath.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp = filepath.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(tmp, filepath)
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +270,7 @@ def format_start_of_month_msg(month_year: str, price: float, dip_pct: float, dea
     return (
         f"Gold watch started for {month_year}. Price today: 22K ₹{round(price):,}/g. "
         f"I will alert you if it falls {dip_pct}% below this month's highest price. "
-        f"If no dip comes, I will alert you on the {deadline_day}th."
+        f"If no dip comes, I will alert you on the {_ordinal(deadline_day)}."
     )
 
 
@@ -207,7 +283,7 @@ def format_buy_alert_msg(price: float, drop_pct: float, high: float, amount: int
 
 def format_deadline_alert_msg(day: int, amount: int, price: float) -> str:
     return (
-        f"BUY TODAY: No dip came this month. Today is the {day}th. "
+        f"BUY TODAY: No dip came this month. Today is the {_ordinal(day)}. "
         f"Invest your ₹{amount:,} today at 22K ₹{round(price):,}/g."
     )
 
@@ -236,37 +312,70 @@ def process_gold_price(
     """
     Pure evaluation logic for a daily gold price observation.
     Returns (updated_state, messages_to_send).
+
+    Idempotent per calendar day: running twice on the same IST date never
+    overwrites the previous-day reference price and never re-sends alerts.
     """
-    now = current_date or date.today()
+    if not is_valid_22k_price(today_price):
+        raise ValueError(f"Refusing to evaluate invalid 22K price: {today_price!r}")
+    today_price = round(float(today_price), 2)
+
+    now = current_date or today_ist()
+    today_str = now.isoformat()
     current_month_str = now.strftime("%Y-%m")
     month_display = now.strftime("%B %Y")
     day_of_month = now.day
 
-    # Determine last day of the month
+    # Determine last day of the month; deadline never falls beyond it (e.g. DEADLINE_DAY=30 in Feb)
     _, last_day = calendar.monthrange(now.year, now.month)
     is_last_day = (day_of_month == last_day)
+    effective_deadline = max(1, min(int(deadline_day), last_day))
 
     st = dict(state or {})
     messages: list[str] = []
 
+    # --- Previous-day reference price (same-day re-run safe) ---------------
+    last_check_date = st.get("last_check_date")
+    if last_check_date == today_str:
+        # Re-run on the same day: keep the reference computed on the first run today
+        reference_price = st.get("yesterday_price")
+    elif last_check_date is None:
+        # Legacy state (pre-fix): yesterday_price held the last checked price
+        reference_price = st.get("last_price", st.get("yesterday_price"))
+    else:
+        reference_price = st.get("last_price")
+    if reference_price is not None and not is_valid_22k_price(reference_price):
+        reference_price = None
+    yesterday_price = float(reference_price) if reference_price is not None else None
+
     # 1. Month Rollover check
-    if st.get("month") != current_month_str:
+    rolled_over = st.get("month") != current_month_str
+    if rolled_over:
         logger.info("New month detected (%s -> %s). Resetting monthly tracking.",
                     st.get("month"), current_month_str)
+        # Missed month-end summary for the previous month (e.g. last-day run failed)? Send it now.
+        prev_month = st.get("month")
+        if prev_month and "month_summary" not in set(st.get("alerts_sent", [])) \
+                and st.get("month_high") is not None and st.get("month_low") is not None:
+            try:
+                prev_display = datetime.strptime(prev_month, "%Y-%m").strftime("%B %Y")
+            except ValueError:
+                prev_display = prev_month
+            messages.append(format_month_summary_msg(
+                prev_display, float(st["month_high"]), float(st["month_low"]), st.get("bought_price")))
         st = {
             "month": current_month_str,
             "month_high": today_price,
             "month_low": today_price,
             "start_price": today_price,
-            "yesterday_price": None,
             "bought_price": None,
+            "last_buy_price": None,
             "alerts_sent": [],
         }
 
     alerts_sent = set(st.get("alerts_sent", []))
     month_high = float(st.get("month_high", today_price))
     month_low = float(st.get("month_low", today_price))
-    yesterday_price = st.get("yesterday_price")
     bought_price = st.get("bought_price")
 
     # Update month high and low
@@ -275,45 +384,47 @@ def process_gold_price(
     st["month_high"] = month_high
     st["month_low"] = month_low
 
-    # 2. Start of Month alert (on 1st of month)
-    if day_of_month == 1 and "start_of_month" not in alerts_sent:
-        msg = format_start_of_month_msg(month_display, today_price, dip_percent, deadline_day)
+    # 2. Start of Month alert (1st of month, or first check of a new month if the 1st was missed)
+    if "start_of_month" not in alerts_sent and (day_of_month == 1 or rolled_over):
+        msg = format_start_of_month_msg(month_display, today_price, dip_percent, effective_deadline)
         messages.append(msg)
         alerts_sent.add("start_of_month")
 
-    # 3. Buy Decision (tracks multiple dips — re-alerts when price drops 1.5% more)
+    # 3. Buy Decision — strictly ONE buy alert per month
     has_bought = (bought_price is not None) or ("buy_alert" in alerts_sent)
-    last_buy_price = st.get("last_buy_price")  # Track last alerted price for deeper dip detection
 
     if not has_bought:
-        # Rule A: Dip below month high (1.5%+)
-        # buy when today_price <= MONTH_HIGH * 0.985
+        # Rule A: Dip below month high (1.5%+): today <= MONTH_HIGH * 0.985
         dip_threshold = month_high * (1.0 - dip_percent / 100.0)
-        is_dip = (today_price <= dip_threshold)
+        is_dip = _lte(today_price, dip_threshold)
 
-        # Rule B: One-day fall (1.0%+)
-        # buy when today_price <= yesterday_price * 0.99
+        # Rule B: One-day fall (1.0%+): today <= yesterday * 0.99
         is_one_day_fall = False
+        fall_pct = 0.0
         if yesterday_price is not None:
             fall_threshold = yesterday_price * (1.0 - one_day_fall_percent / 100.0)
-            is_one_day_fall = (today_price <= fall_threshold)
+            is_one_day_fall = _lte(today_price, fall_threshold)
+            fall_pct = (yesterday_price - today_price) / yesterday_price * 100.0
 
         if is_dip or is_one_day_fall:
             drop_pct = ((month_high - today_price) / month_high) * 100.0
             msg = format_buy_alert_msg(today_price, drop_pct, month_high, monthly_amount)
+            if is_one_day_fall and not is_dip:
+                msg += f" (Trigger: 1-day fall of {fall_pct:.1f}% from yesterday's ₹{round(yesterday_price):,}/g.)"
             messages.append(msg)
             alerts_sent.add("buy_alert")
             st["bought_price"] = today_price
             st["last_buy_price"] = today_price
+            st["buy_alert_date"] = today_str
             has_bought = True
             logger.info("BUY ALERT triggered! (is_dip=%s, is_one_day_fall=%s)", is_dip, is_one_day_fall)
 
-    else:
-        # Already bought this month — re-alert if price drops 1.5%+ from YESTERDAY's price (single-day fall)
+    elif st.get("deeper_dip_date") != today_str and st.get("buy_alert_date") != today_str:
+        # Already alerted this month — re-alert (max once per day) if price drops 1.5%+ from YESTERDAY
         is_deeper_dip = False
         if yesterday_price is not None:
             deeper_threshold = yesterday_price * (1.0 - dip_percent / 100.0)
-            is_deeper_dip = (today_price <= deeper_threshold)
+            is_deeper_dip = _lte(today_price, deeper_threshold)
 
         if is_deeper_dip:
             drop_from_yesterday_pct = ((yesterday_price - today_price) / yesterday_price) * 100.0
@@ -326,26 +437,27 @@ def process_gold_price(
             )
             messages.append(msg)
             st["last_buy_price"] = today_price
+            st["deeper_dip_date"] = today_str
             logger.info("DEEPER DIP triggered! Price ₹%.2f vs yesterday ₹%.2f (%.1f%% drop)",
                         today_price, yesterday_price, drop_from_yesterday_pct)
 
-    # Deadline reminder — fires on 28th+ regardless of whether a buy alert already fired (separate key)
-    if day_of_month >= deadline_day and "deadline_alert" not in alerts_sent:
+    # Deadline (day >= deadline, capped at month end) — fires once, separate key
+    if day_of_month >= effective_deadline and "deadline_alert" not in alerts_sent:
         if not has_bought:
-            # First buy triggered by deadline
             msg = format_deadline_alert_msg(day_of_month, monthly_amount, today_price)
             messages.append(msg)
             alerts_sent.add("buy_alert")
             alerts_sent.add("deadline_alert")
             st["bought_price"] = today_price
             st["last_buy_price"] = today_price
+            st["buy_alert_date"] = today_str
             has_bought = True
             logger.info("DEADLINE BUY ALERT triggered on day %d!", day_of_month)
         else:
-            # A buy alert already fired earlier — remind without assuming user actually placed the order
+            bp = st.get("bought_price")
             alert_note = (
-                f"A BUY ALERT was sent earlier this month at ₹{round(bought_price):,}/g"
-                if bought_price is not None
+                f"A BUY ALERT was sent earlier this month at ₹{round(bp):,}/g"
+                if bp is not None
                 else "A BUY ALERT was already sent earlier this month"
             )
             msg = (
@@ -364,10 +476,11 @@ def process_gold_price(
         messages.append(msg)
         alerts_sent.add("month_summary")
 
-    # 5. Daily Status — always send a quiet summary if no other message was generated today
-    if not messages:
+    # 5. Daily Status — once per day, only if no other message was generated today
+    if not messages and st.get("status_sent_date") != today_str and last_check_date != today_str:
+        bp = st.get("bought_price")
         if has_bought:
-            price_note = f" at ₹{round(bought_price):,}/g" if bought_price is not None else ""
+            price_note = f" at ₹{round(bp):,}/g" if bp is not None else ""
             bought_note = (
                 f"BUY ALERT was sent earlier this month{price_note} "
                 f"(program only tracks alerts sent, not your actual order)."
@@ -405,10 +518,13 @@ def process_gold_price(
             f"Alert History: {bought_note}"
         )
         messages.append(status_msg)
+        st["status_sent_date"] = today_str
 
-    # Record yesterday's price for next run
-    st["yesterday_price"] = today_price
-    st["alerts_sent"] = sorted(list(alerts_sent))
+    # Persist day-keyed prices: yesterday_price = reference for TODAY (stable across re-runs)
+    st["yesterday_price"] = yesterday_price
+    st["last_price"] = today_price
+    st["last_check_date"] = today_str
+    st["alerts_sent"] = sorted(alerts_sent)
 
     return st, messages
 
@@ -417,18 +533,25 @@ def process_gold_price(
 # Execution Modes
 # ---------------------------------------------------------------------------
 
-def run_daily_check(dry_run: bool = False, simulated_price: float | None = None) -> None:
-    """Run one single daily check."""
+def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
+                    current_date: date | None = None) -> bool:
+    """
+    Run one single daily check. Returns True on success.
+
+    State is saved ONLY if every message was delivered, so a Telegram outage never
+    marks a buy alert as "sent" when it wasn't (the next run retries instead).
+    """
     logger.info("Starting Gold Price Daily Check...")
     st = load_state()
+    ref = st.get("last_price", st.get("yesterday_price"))
 
     if simulated_price is not None:
         p22k = simulated_price
         logger.info("Using SIMULATED 22K gold price: ₹%.2f/g", p22k)
     else:
-        _, p22k = get_live_gold_price(retries=3, retry_gap_sec=300)
+        _, p22k = get_live_gold_price(retries=3, retry_gap_sec=RETRY_GAP_SECONDS, reference_price=ref)
 
-    updated_state, messages = process_gold_price(today_price=p22k, state=st)
+    updated_state, messages = process_gold_price(today_price=p22k, state=st, current_date=current_date)
 
     print("\n" + "=" * 60)
     print("  GOLD 22K DAILY EVALUATION RESULT")
@@ -440,31 +563,41 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None)
     print(f"  Alerts Dispatched:  {len(messages)}")
     print("=" * 60)
 
+    all_sent = True
     for i, msg in enumerate(messages, 1):
         print(f"\n[Message {i}]:")
         print(msg)
-        if not dry_run:
-            send_telegram(msg)
+        if not dry_run and not send_telegram(msg):
+            all_sent = False
 
-    if not dry_run:
-        save_state(updated_state)
-        logger.info("State saved to %s", _STATE_FILE)
-    else:
+    if dry_run:
         logger.info("Dry run complete — state NOT saved, no Telegram messages sent.")
+        return True
+    if not all_sent:
+        logger.error("One or more Telegram messages failed — state NOT saved so the next run retries.")
+        return False
+    save_state(updated_state)
+    logger.info("State saved to %s", _STATE_FILE)
+    return True
 
 
 def run_schedule_loop() -> None:
-    """Run continuously, triggering check every day at CHECK_TIME (default 18:30 IST)."""
-    import schedule
-
+    """Run continuously, triggering a check once per day at CHECK_TIME **IST**
+    (independent of the host machine's timezone)."""
+    hh, mm = (int(x) for x in CHECK_TIME.split(":"))
     logger.info("Gold Alert scheduler started. Daily check scheduled at %s IST.", CHECK_TIME)
     print(f"🤖 Gold Alert service running. Scheduled every day at {CHECK_TIME} IST.")
     print("Press Ctrl+C to stop.")
 
-    schedule.every().day.at(CHECK_TIME).do(run_daily_check)
-
+    last_run_day: date | None = None
     while True:
-        schedule.run_pending()
+        now = datetime.now(IST)
+        if (now.hour, now.minute) >= (hh, mm) and last_run_day != now.date():
+            last_run_day = now.date()
+            try:
+                run_daily_check()
+            except Exception:
+                logger.exception("Daily check failed")
         time.sleep(30)
 
 
@@ -488,7 +621,7 @@ def run_test_suite() -> bool:
     print("=" * 65 + "\n")
 
     passed = 0
-    total = 9
+    total = 12
 
     # Test 1: Start of Month Message
     st, msgs = process_gold_price(
@@ -674,6 +807,42 @@ def run_test_suite() -> bool:
     print(f"   Message: \"{msgs[0]}\"\n")
     passed += 1
 
+    # Test 10: Same-day re-run is idempotent (no duplicates, yesterday_price preserved)
+    st_prev = {
+        "month": "2026-11", "month_high": 13000.0, "month_low": 12950.0,
+        "bought_price": None, "alerts_sent": ["start_of_month"],
+        "last_price": 12990.0, "last_check_date": "2026-11-09",
+    }
+    st1, msgs1 = process_gold_price(today_price=12700.0, current_date=date(2026, 11, 10), state=st_prev)
+    st2, msgs2 = process_gold_price(today_price=12700.0, current_date=date(2026, 11, 10), state=st1)
+    assert sum(m.startswith("BUY ALERT") for m in msgs1) == 1
+    assert msgs2 == [], f"Re-run must not re-send: {msgs2}"
+    assert st2["yesterday_price"] == 12990.0
+    print("✅ TEST 10: Same-day --check-now re-run sends nothing and keeps yesterday_price")
+    passed += 1
+
+    # Test 11: Feb 28 (non-leap) = deadline AND last day -> one BUY TODAY + summary
+    st_prev = {
+        "month": "2027-02", "month_high": 13000.0, "month_low": 12950.0,
+        "bought_price": None, "alerts_sent": ["start_of_month"],
+        "last_price": 12990.0, "last_check_date": "2027-02-27",
+    }
+    st, msgs = process_gold_price(today_price=12990.0, current_date=date(2027, 2, 28), state=st_prev,
+                                  deadline_day=28)
+    assert sum(m.startswith("BUY TODAY") for m in msgs) == 1
+    assert any("Gold month over: February 2027" in m and "₹12,990" in m for m in msgs)
+    print("✅ TEST 11: Feb 28 deadline + month-end summary on same day")
+    passed += 1
+
+    # Test 12: Invalid API price is rejected before touching state
+    try:
+        process_gold_price(today_price=0.0, current_date=date(2026, 11, 10), state=st_prev)
+        raise AssertionError("price 0 should be rejected")
+    except ValueError:
+        pass
+    print("✅ TEST 12: Invalid price (0) rejected before any state mutation")
+    passed += 1
+
     print("=" * 65)
     print(f"  ALL {passed}/{total} UNIT TESTS PASSED SUCCESSFULLY! 🎉")
     print("=" * 65 + "\n")
@@ -684,7 +853,7 @@ def simulate_dip() -> None:
     """Test the buy alert with a simulated dip price."""
     print("\n--- SIMULATING GOLD BUY ALERT ---")
     st = load_state()
-    current_month_str = date.today().strftime("%Y-%m")
+    current_month_str = today_ist().strftime("%Y-%m")
     
     # Ensure baseline state has a month high to dip from
     month_high = float(st.get("month_high", 13000.0))
@@ -735,10 +904,13 @@ def main() -> None:
         sys.exit(0 if success else 1)
     elif args.simulate_dip:
         simulate_dip()
-    elif args.check_now:
-        run_daily_check(dry_run=args.dry_run)
-    elif args.dry_run:
-        run_daily_check(dry_run=True)
+    elif args.check_now or args.dry_run:
+        try:
+            ok = run_daily_check(dry_run=args.dry_run)
+        except Exception as exc:
+            logger.error("Gold check failed: %s", exc)
+            ok = False
+        sys.exit(0 if ok else 1)
     else:
         # Default mode: run scheduled daemon at CHECK_TIME
         run_schedule_loop()

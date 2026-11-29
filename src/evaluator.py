@@ -14,13 +14,35 @@ Includes safety checks:
 3. Actionable valuation tiers: Classifies discount into actionable investing bands.
 """
 
-from datetime import date
+import math
+from datetime import date, datetime, timedelta, timezone
+
+import numpy as np
 import pandas as pd
 
 from models import EvalResult
 
 # Date when NSE switched from Standalone to Consolidated earnings calculation
 NSE_CONSOLIDATED_START_DATE = pd.Timestamp("2021-04-01")
+
+# Tier thresholds (discount % below baseline)
+MILD_VALUE_PCT = 7.0
+DEEP_VALUE_PCT = 15.0
+
+# IST is a fixed UTC+05:30 offset (no DST) - identical on Windows and Linux, no tzdata needed
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def today_ist() -> date:
+    """Current calendar date in India, independent of the host timezone."""
+    return datetime.now(IST).date()
+
+
+def trading_days_between(start: date, end: date) -> int:
+    """Number of Mon-Fri days in (start, end]. 0 if end <= start."""
+    if end <= start:
+        return 0
+    return int(np.busday_count(start + timedelta(days=1), end + timedelta(days=1)))
 
 
 def evaluate(
@@ -29,8 +51,9 @@ def evaluate(
     window_years: int,
     method: str = "median",
     margin_pct: float = 5.0,
-    max_stale_days: int | None = 5,
+    max_stale_days: int | None = 3,
     enforce_consolidated_cutoff: bool = True,
+    today: date | None = None,
 ) -> EvalResult:
     """
     Evaluate the latest PE against the historical baseline with financial safety checks.
@@ -41,9 +64,10 @@ def evaluate(
     index_name : Human-readable index label (e.g. "NIFTY 500").
     window_years : Historical window length in years (e.g. 5).
     method : "median" or "mean".
-    margin_pct : Extra cushion before triggering (default 5.0% to prevent whipsaw).
-    max_stale_days : Max allowed calendar days between latest record and today.
+    margin_pct : Minimum discount (%) required to trigger (inclusive).
+    max_stale_days : Max allowed TRADING days (Mon-Fri) between latest record and today (IST).
     enforce_consolidated_cutoff : Prevent historical windows crossing prior to 2021-04-01.
+    today : Override for "today" (defaults to current IST date); used by tests.
 
     Returns
     -------
@@ -56,21 +80,37 @@ def evaluate(
     if method not in ("median", "mean"):
         raise ValueError(f"Unknown baseline method: {method!r}")
 
-    # 1. Guarantee strict chronological ordering
-    df_sorted = df.sort_values("DATE").reset_index(drop=True)
+    if "DATE" not in df.columns or "pe" not in df.columns:
+        raise KeyError(f"Expected 'DATE' and 'pe' columns, got: {list(df.columns)}")
+
+    # 1. Clean: coerce types, drop NaN / non-positive PE, dedupe dates (keep last), sort
+    df_clean = df[["DATE", "pe"]].copy()
+    df_clean["DATE"] = pd.to_datetime(df_clean["DATE"]).dt.normalize()
+    df_clean["pe"] = pd.to_numeric(df_clean["pe"], errors="coerce")
+    df_clean = df_clean[np.isfinite(df_clean["pe"]) & (df_clean["pe"] > 0)]
+    df_sorted = (
+        df_clean.drop_duplicates(subset="DATE", keep="last")
+        .sort_values("DATE")
+        .reset_index(drop=True)
+    )
+    if df_sorted.empty:
+        raise ValueError("PE history contains no valid (finite, positive) PE values.")
 
     # 2. Extract latest trading day
     latest_row = df_sorted.iloc[-1]
     current = float(latest_row["pe"])
-    as_of = pd.to_datetime(latest_row["DATE"])
+    as_of = pd.Timestamp(latest_row["DATE"])
     as_of_date = as_of.date()
 
-    # 3. Staleness Guard: Prevent investing on stale/frozen NSE tables
-    days_stale = (date.today() - as_of_date).days
-    if max_stale_days is not None and days_stale > max_stale_days:
+    # 3. Staleness Guard (trading days, IST): prevent investing on stale/frozen NSE tables
+    today_date = today or today_ist()
+    days_stale = (today_date - as_of_date).days
+    trading_days_stale = trading_days_between(as_of_date, today_date)
+    if max_stale_days is not None and trading_days_stale > max_stale_days:
         raise RuntimeError(
             f"Stale data alert! Latest NSE record is from {as_of_date} "
-            f"({days_stale} days old). Data has not updated in >{max_stale_days} days."
+            f"({trading_days_stale} trading days / {days_stale} calendar days old). "
+            f"Data has not updated in >{max_stale_days} trading days."
         )
 
     # 4. Consolidated Earnings Guard: Reject windows corrupting the baseline
@@ -83,26 +123,31 @@ def evaluate(
             "Keep window_years <= 5."
         )
 
-    # 5. Filter window strictly to [as_of - window_years, as_of]
-    window_df = df_sorted[df_sorted["DATE"] >= cutoff_date]
+    # 5. Filter window to [max(as_of - window_years, 2021-04-01), as_of]
+    #    The hard consolidated floor applies even if the guard above is disabled.
+    effective_start = max(cutoff_date, NSE_CONSOLIDATED_START_DATE)
+    window_df = df_sorted[df_sorted["DATE"] >= effective_start]
     if window_df.empty:
-        raise ValueError(f"No records found in the {window_years}Y window since {cutoff_date.date()}.")
+        raise ValueError(f"No records found in the {window_years}Y window since {effective_start.date()}.")
 
     # 6. Baseline computation
     if method == "median":
         base = float(window_df["pe"].median())
     else:
         base = float(window_df["pe"].mean())
+    if not math.isfinite(base) or base <= 0:
+        raise ValueError(f"Invalid baseline PE computed: {base}")
 
-    # 7. Discount & Trigger calculation
-    discount = (base - current) / base * 100
-    triggered = current < base * (1 - margin_pct / 100)
+    # 7. Discount & Trigger calculation.
+    #    Round to 6 dp before comparing so float noise (e.g. 6.9999999) never flips a tier.
+    discount = round((base - current) / base * 100, 6)
+    triggered = discount >= margin_pct and discount > 0
 
     # 8. Actionable Valuation Tiers (Strategy 2: Valuation Top-up & Tranche Rules)
-    if discount >= 15.0:
+    if discount >= DEEP_VALUE_PCT:
         valuation_tier = "DEEP_VALUE"
         action_guidance = "🟢 Deep Value Zone (≥15% discount) — Large Pool: Deploy remaining 50% reserve now! Peak bargain valuation."
-    elif discount >= 7.0:
+    elif discount >= MILD_VALUE_PCT:
         valuation_tier = "MILD_VALUE"
         action_guidance = (
             "🟡 Mild Value Zone (7% to 15% discount) — "
@@ -118,7 +163,7 @@ def evaluate(
 
     # 9. Extract last 5 trading days history for daily reporting
     history_5d = [
-        (pd.to_datetime(row["DATE"]).date(), round(float(row["pe"]), 2))
+        (pd.Timestamp(row["DATE"]).date(), round(float(row["pe"]), 2))
         for _, row in df_sorted.tail(5).iterrows()
     ]
 

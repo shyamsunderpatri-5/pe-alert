@@ -251,12 +251,20 @@ def main() -> None:
                     logger.exception("Failed to send via %s", ch_name)
                     print(f"❌ Failed to send via {ch_name}.")
 
-            if delivered and record_state:
+            if not delivered:
+                # Never fail silently: no channel delivered -> fail the job (GitHub emails the owner)
+                raise RuntimeError("Alert generated but delivery failed on ALL notification channels.")
+
+            if record_state:
                 record_alert_sent(result.as_of, result.current_pe, result.valuation_tier)
 
     except Exception as exc:
         # Pipeline error — alert on every channel that works
-        error_msg = f"🔴 PE alert job *FAILED*: {exc}\nCheck GitHub Actions logs for details."
+        # (HTTP 403/timeout, schema change, stale data, etc. are NEVER hidden by quiet mode)
+        error_msg = (
+            f"🔴 PE alert job FAILED ({type(exc).__name__}): {exc}\n"
+            "No buy/no-buy decision could be made today. Check GitHub Actions logs."
+        )
         for ch_name, ch in channels:
             try:
                 ch.send(error_msg)

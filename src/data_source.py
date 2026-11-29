@@ -9,7 +9,7 @@ No dummy or synthetic data is used.
 import json
 import logging
 import time
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import requests
@@ -75,7 +75,8 @@ def fetch_pe_history(
     ------
     RuntimeError if the API cannot be reached, returns empty, or returns truncated data.
     """
-    end = date.today()
+    # Use the IST calendar date so the window is correct regardless of host timezone
+    end = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
     start = end - timedelta(days=365 * years + 10)
 
     name_field, index_name_field = _canonical_index_names(index_name)
@@ -130,26 +131,33 @@ def fetch_pe_history(
                     "Check index name casing or backend table availability."
                 )
 
-            # Minimum row count guard to prevent silent truncation
-            min_expected = years * min_rows_per_year
-            if len(rows) < min_expected:
-                raise RuntimeError(
-                    f"Incomplete or truncated data returned from NSE: received only {len(rows)} records "
-                    f"for a {years}-year window (minimum expected: {min_expected})."
-                )
-
             df = pd.DataFrame(rows)
             if "DATE" not in df.columns or "pe" not in df.columns:
-                raise KeyError(f"Expected 'DATE' and 'pe' columns, got: {list(df.columns)}")
+                raise KeyError(
+                    f"NSE schema changed: expected 'DATE' and 'pe' columns, got: {list(df.columns)}"
+                )
 
-            df["DATE"] = pd.to_datetime(df["DATE"], format="%d %b %Y")
+            df["DATE"] = pd.to_datetime(df["DATE"].astype(str).str.strip(), format="%d %b %Y")
             df["pe"] = pd.to_numeric(df["pe"], errors="coerce")
 
-            # Drop missing/NaN PE entries and sort ascending by date
-            df = df.dropna(subset=["pe"]).sort_values("DATE").reset_index(drop=True)
+            # Drop missing/NaN/non-positive PE entries, de-duplicate dates, sort ascending
+            df = df[df["pe"].notna() & (df["pe"] > 0)]
+            df = (
+                df.drop_duplicates(subset="DATE", keep="last")
+                .sort_values("DATE")
+                .reset_index(drop=True)
+            )
 
             if df.empty:
                 raise ValueError("Parsed records contained no valid numerical PE values.")
+
+            # Minimum row count guard (on CLEAN rows) to prevent silent truncation
+            min_expected = years * min_rows_per_year
+            if len(df) < min_expected:
+                raise RuntimeError(
+                    f"Incomplete or truncated data returned from NSE: only {len(df)} valid records "
+                    f"for a {years}-year window (minimum expected: {min_expected})."
+                )
 
             logger.info(
                 "Successfully fetched %d live PE data points from NSE (latest date: %s, latest PE: %s)",

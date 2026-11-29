@@ -16,9 +16,11 @@ The program tracks the **22K gold price per gram in INR** every day:
    $$\text{today\_price} \le \text{MONTH\_HIGH} \times 0.985$$
 4. **One-Day Fall Rule (1.0%+):** If today's price falls 1% or more below yesterday's price:
    $$\text{today\_price} \le \text{yesterday\_price} \times 0.99$$
-5. **Deadline Rule (28th):** If no buy alert has fired by the 28th of the month, sends a `"BUY TODAY"` alert on the 28th so you never miss investing within the calendar month.
-6. **Strict 1-Alert Discipline:** Only **one** buy alert is sent per month. Once triggered, the month is marked as bought and no further buy alerts are dispatched.
-7. **End of Month Summary (Last Day):** Sends month-end report with month high, month low, and your buy price.
+5. **Deadline Rule (28th):** If no buy alert has fired by the 28th, sends a `"BUY TODAY"` alert on the first check where `day >= DEADLINE_DAY` (so a missed 28th still fires on the 29th+). The deadline is capped at the month's last day (e.g. `DEADLINE_DAY=30` fires on Feb 28); on Feb 28 the deadline alert and month summary are both sent.
+6. **Strict 1-Alert Discipline:** Only **one** buy alert is sent per month. Once triggered, the month is marked as bought and no further buy alerts are dispatched (only a separate *deeper dip* notice if price falls ≥1.5% in one day, max once per day).
+7. **Same-day re-runs are safe:** running `--check-now` twice on one IST date never overwrites `yesterday_price` and never re-sends alerts or the daily status.
+8. **Month rollover** resets `month_high`, `month_low`, `bought_price` and all alert flags; a missed month-end summary is sent on the first run of the new month.
+9. **End of Month Summary (Last Day):** Sends month-end report with month high, month low, and your buy price.
 
 > **💡 Spot Rate vs Jeweller Rate:** This program uses international spot reference rates converted to INR. Actual jeweller or digital gold rates may differ slightly due to local GST (3%), hallmarking, and making charges.
 
@@ -32,7 +34,9 @@ The program tracks the **22K gold price per gram in INR** every day:
   - $1\text{ troy oz} = 31.1035\text{ grams}$
   - $24\text{K price (INR/g)} = \frac{\text{USD/oz} \times \text{USDINR}}{31.1035}$
   - $22\text{K price (INR/g)} = 24\text{K price} \times 0.916$
-- **Failure Resilience:** Automatically retries 3 times (5 minutes apart). If still unreachable, sends a non-crashing Telegram notice: *"Gold price check failed today, will try again tomorrow"*.
+- **Sanity checks:** null/0/non-numeric/absurd values (XAU outside $500–$20,000, USDINR outside 50–200, 22K outside ₹1,000–₹1,00,000/g) or a >15% one-day move (`MAX_DAILY_MOVE_PCT`) are rejected *before* any state change, so bad data can never fake a dip.
+- **Failure Resilience:** Automatically retries 3 times (`RETRY_GAP_SECONDS`, default 5 minutes apart). If still failing, sends the Telegram notice *"Gold price check failed today, will try again tomorrow"* and exits non-zero. If a Telegram message fails to send, state is **not** saved so the next run retries.
+- **Timezone:** all dates use a fixed IST (UTC+05:30) offset, identical on Windows and UTC Linux/GitHub Actions; the daemon schedule also runs at `CHECK_TIME` IST regardless of host timezone.
 
 ---
 
@@ -84,13 +88,16 @@ You can verify the entire alert pipeline in seconds without waiting for real pri
 ```bash
 python gold_alert.py --test
 ```
-This tests all 6 core alert mechanics with synthetic price points:
+This runs 12 built-in checks with synthetic prices (plus 36 more in `pytest tests/test_gold_alert.py`), including:
 - ✅ Test 1: Start-of-month greeting on the 1st
 - ✅ Test 2: Dip buy alert (1.5% below Month High)
 - ✅ Test 3: One-day fall buy alert (1.0% below Yesterday)
 - ✅ Test 4: Deadline alert on the 28th
 - ✅ Test 5: Month-end summary on the last day
-- ✅ Test 6: Anti-duplicate guard (suppresses extra buys)
+- ✅ Test 6–9: Deeper-dip, deadline reminder, daily status
+- ✅ Test 10: Same-day re-run idempotency
+- ✅ Test 11: Feb 28 deadline + summary
+- ✅ Test 12: Invalid price rejection
 
 ### 2. Simulate a Dip Alert
 

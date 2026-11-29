@@ -6,3 +6,11 @@ venv/
 *.egg-info/
 dist/
 build/
+
+# Local tooling / runtime artifacts
+.serena/
+*.json.tmp
+*.corrupt.json
+.env.*
+!.env.example
+.pytest_cache/
