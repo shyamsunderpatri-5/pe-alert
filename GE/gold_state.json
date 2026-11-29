@@ -7,6 +7,10 @@
   "bought_price": 10730.98,
   "last_buy_price": 9695.09,
   "alerts_sent": [
-    "buy_alert"
-  ]
+    "buy_alert",
+    "deadline_alert",
+    "month_summary"
+  ],
+  "last_price": 10041.5,
+  "last_check_date": "2026-11-30"
 }
