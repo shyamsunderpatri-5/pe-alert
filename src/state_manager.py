@@ -38,6 +38,7 @@ def should_send_alert(
     cooldown_days: int = 0,
     upgrade_on_deep_value: bool = True,
     deeper_dip_pct: float = 1.5,
+    repeat_only_if_lower: bool = False,
 ) -> tuple[bool, str]:
     """
     Determine if an alert should be dispatched based on cooldown policy.
@@ -75,6 +76,14 @@ def should_send_alert(
         pe_drop = round((last_alert_pe - current_pe) / last_alert_pe * 100.0, 6)
         if pe_drop >= deeper_dip_pct:
             return True, f"deeper_dip_detected (dropped {pe_drop:.1f}% below last alert PE {last_alert_pe})"
+
+    # 2b. Buy only when cheaper: after a buy alert, re-alert ONLY for a deeper dip (above) or a new month
+    if repeat_only_if_lower:
+        if not last_alert_date_str:
+            return True, "initial_alert"
+        if as_of.strftime("%Y-%m") != state.get("last_alert_month", last_alert_date_str[:7]):
+            return True, f"new_month_{as_of.strftime('%Y-%m')}"
+        return False, f"not_lower_than_last_alert (PE {last_alert_pe} on {last_alert_date_str})"
 
     # 2. Monthly Cooldown Mode (Legacy)
     if monthly_cooldown:

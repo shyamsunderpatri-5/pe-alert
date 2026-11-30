@@ -55,30 +55,42 @@ class TestPriceBlock:
         assert summary and "🏪" not in summary[0]
 
 
-class TestPool:
-    def test_first_month_starts_with_monthly_amount(self):
-        p = pool.accrue({}, date(2026, 12, 3), 10000)
-        assert p == {"month": "2026-12", "balance": 10000}
+class TestInvestPercent:
+    def test_ladder(self):
+        assert pool.invest_percent(6.9) == 0
+        assert pool.invest_percent(7.0) == 25
+        assert pool.invest_percent(10.2) == 40
+        assert pool.invest_percent(12.0) == 60
+        assert pool.invest_percent(14.99) == 80
+        assert pool.invest_percent(15.0) == 100 and pool.invest_percent(22.0) == 100
 
-    def test_same_month_no_double_add(self):
-        p = pool.accrue({"month": "2026-12", "balance": 10000}, date(2026, 12, 20), 10000)
-        assert p["balance"] == 10000
-
-    def test_carry_forward_across_months(self):
-        p = pool.accrue({"month": "2026-11", "balance": 5000}, date(2026, 12, 1), 10000)
-        assert p["balance"] == 15000
-        p = pool.accrue(p, date(2027, 2, 2), 10000)          # Jan + Feb skipped runs still counted
-        assert p["balance"] == 35000 and p["month"] == "2027-02"
-
-    def test_plan_tiers(self):
-        assert pool.plan(35000, "MILD_VALUE") == (17500, 17500)
-        assert pool.plan(15050, "MILD_VALUE") == (7500, 7550)   # rounded down to ₹100
-        assert pool.plan(17500, "DEEP_VALUE") == (17500, 0)
-        assert pool.plan(17500, "FAIR_VALUE") == (0, 17500)
-
-    def test_spend(self):
-        p = pool.spend({"month": "2026-12", "balance": 15000}, 7500, date(2026, 12, 9))
-        assert p["balance"] == 7500 and p["last_invest"] == {"date": "2026-12-09", "amount": 7500}
+    def test_ladder_text(self):
+        assert pool.ladder_text() == "7–9% → 25%, 9–11% → 40%, 11–13% → 60%, 13–15% → 80%, 15%+ → 100%"
 
     def test_indian_grouping(self):
         assert pool.inr(150000) == "1,50,000" and pool.inr(10000) == "10,000" and pool.inr(500) == "500"
+
+
+class TestPeMessage:
+    def _r(self, pe, disc, tier, trig):
+        from models import EvalResult
+        return EvalResult(date(2026, 12, 4), "NIFTY 500", pe, 23.0, 5, trig, disc, tier, "Fairly valued.", 0, [])
+
+    def test_buy_alert_gives_percent_and_examples(self):
+        import main
+        m = main._build_message(self._r(20.65, 10.2, "MILD_VALUE", True), True, monthly_amount=10000)
+        assert "INVEST 40% of your remaining PE money" in m
+        assert "₹10,000 → ₹4,000 · ₹20,000 → ₹8,000 · ₹30,000 → ₹12,000" in m
+        assert "Parag Parikh Flexi Cap Fund - Direct Growth" in m and "not SIP" in m
+        assert "PE falls to 20.34 or lower" in m
+
+    def test_in_zone_but_not_lower(self):
+        import main
+        m = main._build_message(self._r(20.9, 9.1, "MILD_VALUE", True), False, monthly_amount=10000,
+                                last_alert_pe=20.65, last_alert_date="2026-12-02")
+        assert "DO NOT INVEST TODAY" in m and "PE 20.65 on 2026-12-02" in m and "PE ≤ 20.34" in m
+
+    def test_not_in_zone(self):
+        import main
+        m = main._build_message(self._r(23.5, -2.1, "FAIR_VALUE", False), False, monthly_amount=10000)
+        assert "DO NOT INVEST TODAY" in m and "carries forward (+₹10,000 next month)" in m

@@ -9,8 +9,9 @@ trigger:
 
 cooldown:
   monthly_cooldown: false      # No calendar-month lock: alerts fire whenever market is in a dip
-  cooldown_days: 3             # Re-alert reminder every 3 days during an ongoing dip
+  cooldown_days: 3             # (not used while repeat_only_if_lower is true)
   upgrade_on_deep_value: true  # Always overrides cooldown immediately if market drops into Deep Value
+  repeat_only_if_lower: true  # After a buy alert: re-alert only if PE is 1.5%+ lower, Deep Value, or a new month
   deeper_dip_pct: 1.5          # Send a fresh alert if PE drops 1.5%+ below the last alerted PE (deeper dip)
 
 notify:
@@ -24,5 +25,5 @@ retry:
 
 pool:
   fund_name: "Parag Parikh Flexi Cap Fund - Direct Growth"   # lump-sum purchase on PE buy alerts (no SIP)
-  monthly_amount: 10000   # ₹ added every month; if no buy alert, it carries forward to next month
-                          # MILD_VALUE alert -> invest 50% of pool, DEEP_VALUE -> invest 100%
+  monthly_amount: 10000   # ₹ you add every month; unused money carries forward (used in examples only)
+                          # Buy alerts say what % of your REMAINING PE money to invest (ladder in src/pool.py)

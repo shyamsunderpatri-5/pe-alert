@@ -51,22 +51,25 @@ _CONFIG_PATH = _REPO_ROOT / "config.yaml"
 
 
 def _build_message(r, is_action_alert: bool = True, allocation_note: str | None = None,
-                   pool_balance: int | None = None, monthly_amount: int | None = None,
-                   fund_name: str = "Parag Parikh Flexi Cap Fund - Direct Growth") -> str:
-    """Format an actionable, tier-based alert message for capital deployment with 5-day history."""
+                   monthly_amount: int = 10000,
+                   fund_name: str = "Parag Parikh Flexi Cap Fund - Direct Growth",
+                   last_alert_pe: float | None = None, last_alert_date: str | None = None,
+                   deeper_dip_pct: float = 1.5) -> str:
+    """Format the PE message. Buy alerts give a % of the PE money you still have (no balance tracking)."""
+    rupee = pe_pool.inr
+    pct = pe_pool.invest_percent(r.discount_pct) if r.triggered else 0
 
     if r.triggered and is_action_alert:
         header = "🟢 *PE BUY ALERT (DIP DETECTED)*"
-        decision_line = "✅ *Decision: INVEST* (Place order before 2:00 PM IST next trading day)"
+        decision_line = f"✅ *Decision: INVEST {pct}% of your remaining PE money* (order before 2:00 PM IST next trading day)"
     elif r.triggered and not is_action_alert:
-        header = "📊 *MARKET PE STATUS (BUY ZONE — COOLDOWN)*"
-        decision_line = "⏸️ *Decision: DO NOT INVEST AGAIN TODAY (HOLD)* — Prior alert already sent"
+        header = "📊 *MARKET PE STATUS (BUY ZONE — NOT LOWER THAN LAST ALERT)*"
+        decision_line = "❌ *Decision: DO NOT INVEST TODAY* — market is not lower than your last buy alert"
     else:
         header = "📊 *MARKET PE STATUS*"
-        decision_line = "❌ *Decision: DO NOT INVEST TODAY* — Market is not in value zone"
+        decision_line = "❌ *Decision: DO NOT INVEST TODAY* — market is not in value zone"
 
     direction = "below" if r.discount_pct >= 0 else "above"
-
     msg_lines = [
         f"{header} ({r.as_of})",
         decision_line,
@@ -77,48 +80,29 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
         f"• *Valuation Status:* {abs(r.discount_pct)}% {direction} median",
         f"• *Valuation Tier:* `{r.valuation_tier}`",
         "",
-        "🎯 *STRATEGY 2 DEPLOYMENT GUIDELINES:*",
+        f"🎯 *WHAT TO DO ({fund_name}):*",
     ]
 
-    bal = pool_balance
-    if bal is not None:
-        rupee = pe_pool.inr
-        monthly = f"₹{rupee(monthly_amount)}/month" if monthly_amount else "monthly amount"
-        if is_action_alert and r.triggered:
-            invest, reserve = pe_pool.plan(bal, r.valuation_tier)
-            msg_lines.append(f"• *Your PE pool:* ₹{rupee(bal)} ({monthly}, unused months carried forward)")
-            msg_lines.append(f"• 🟢 *INVEST NOW: ₹{rupee(invest)} lump sum* in *{fund_name}* (one-time purchase, not SIP)")
-            if reserve:
-                msg_lines.append(f"• *Keep in reserve:* ₹{rupee(reserve)} for a deeper dip (Deep Value)")
-        elif r.triggered:
-            msg_lines.append(
-                f"• *Guidance:* In `{r.valuation_tier}` zone, waiting for deeper dip (1.5%+) or cooldown expiry. "
-                "(Program tracks alerts sent, not your actual order.)"
-            )
-            msg_lines.append(f"• *Your PE pool (not invested yet):* ₹{rupee(bal)} — carries forward")
-        else:
-            msg_lines.append(f"• *Guidance:* {r.action_guidance}")
-            msg_lines.append(
-                f"• *Your PE pool:* ₹{rupee(bal)} — do NOT invest in {fund_name} today; it carries forward to next month "
-                f"(+{monthly}) until a buy alert."
-            )
-    elif is_action_alert and r.valuation_tier == "DEEP_VALUE":
-        msg_lines.extend([
-            "• *Small Pool (₹10k - ₹15k):* Deploy 100% now.",
-            "• *Large Pool (₹30k - ₹50k+):* 🟢 Deploy remaining 50% reserve now! (Peak market bargain)",
-        ])
-    elif is_action_alert and r.valuation_tier == "MILD_VALUE":
-        msg_lines.extend([
-            "• *Small Pool (₹10k - ₹15k):* Deploy 100% on this alert.",
-            "• *Large Pool (₹30k - ₹50k+):* 🟡 Deploy 50% now (Tranche 1). Keep 50% in reserve in case dip deepens into Deep Value.",
-        ])
-    elif r.triggered and not is_action_alert:
-        msg_lines.append(
-            f"• *Guidance:* In `{r.valuation_tier}` zone, waiting for deeper dip (1.5%+) or cooldown expiry. "
-            "(Program tracks alerts sent, not your actual order.)"
-        )
+    if r.triggered and is_action_alert:
+        ex = [m for m in (monthly_amount, 2 * monthly_amount, 3 * monthly_amount) if m]
+        examples = " · ".join(f"₹{rupee(m)} → ₹{rupee(m * pct // 100)}" for m in ex)
+        next_pe = round(r.current_pe * (1 - deeper_dip_pct / 100), 2)
+        msg_lines += [
+            f"• 🟢 *INVEST NOW: {pct}% of the PE money you still have* — lump sum (one-time), not SIP",
+            f"• *Examples* (money you have → invest): {examples}",
+            f"• *Why {pct}%:* PE is {r.discount_pct}% below median. Deeper dip = bigger share: {pe_pool.ladder_text()}",
+            f"• *Next buy alert:* only if PE falls to {next_pe} or lower (1.5%+ cheaper), or next month with new money.",
+        ]
+    elif r.triggered:
+        since = f" (PE {last_alert_pe} on {last_alert_date})" if last_alert_pe else ""
+        target = (f" Next buy alert if PE ≤ {round(float(last_alert_pe) * (1 - deeper_dip_pct / 100), 2)}."
+                  if last_alert_pe else "")
+        msg_lines.append(f"• Market is still cheap but NOT lower than your last buy alert{since}. Hold your money.{target}")
+        msg_lines.append(f"• Unused money carries forward; ₹{rupee(monthly_amount)} gets added next month.")
     else:
         msg_lines.append(f"• *Guidance:* {r.action_guidance}")
+        msg_lines.append(f"• Do NOT invest today. Keep your PE money — it carries forward (+₹{rupee(monthly_amount)} next month) "
+                         "until a buy alert.")
 
     if allocation_note:
         msg_lines.append(f"• *Note:* {allocation_note}")
@@ -139,10 +123,7 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
             "2. PPFAS Horizon: Exit load applies for 2 years (2% in Year 1, 1% in Year 2). Deploy capital for 5+ years only.",
         ])
     else:
-        msg_lines.extend([
-            "",
-            "📌 *Execution Notes:* No new buy action required today.",
-        ])
+        msg_lines.extend(["", "📌 *Execution Notes:* No new buy action required today."])
 
     return "\n".join(msg_lines)
 
@@ -195,11 +176,13 @@ def main() -> None:
             result.valuation_tier,
         )
 
-        # Pool: add this month's amount (carry-forward), shown in every message
-        monthly_amount = int(cfg.get("pool", {}).get("monthly_amount", 10000))
-        pool_state = pe_pool.accrue(pe_pool.load_pool(), date.today(), monthly_amount)
-        pool_kw = dict(pool_balance=int(pool_state["balance"]), monthly_amount=monthly_amount,
-                       fund_name=cfg.get("pool", {}).get("fund_name", "Parag Parikh Flexi Cap Fund - Direct Growth"))
+        # Message context: monthly amount, fund, last buy alert (for "lower than last alert" guidance)
+        pool_cfg = cfg.get("pool", {})
+        prev = load_state()
+        msg_kw = dict(monthly_amount=int(pool_cfg.get("monthly_amount", 10000)),
+                      fund_name=pool_cfg.get("fund_name", "Parag Parikh Flexi Cap Fund - Direct Growth"),
+                      last_alert_pe=prev.get("last_alert_pe"), last_alert_date=prev.get("last_alert_date"),
+                      deeper_dip_pct=float(cfg.get("cooldown", {}).get("deeper_dip_pct", 1.5)))
 
         # 3. Notify with Daily PE Digest & Monthly Allocation Discipline
         daily_update = cfg.get("notify", {}).get("daily_update", False)
@@ -227,11 +210,12 @@ def main() -> None:
                     cooldown_days=cd_days,
                     upgrade_on_deep_value=upgrade_dv,
                     deeper_dip_pct=deeper_dip,
+                    repeat_only_if_lower=cooldown_cfg.get("repeat_only_if_lower", False),
                 )
 
             if send_ok:
                 logger.info("Trigger condition MET (%s): Sending actionable BUY alert.", reason)
-                msg = _build_message(result, is_action_alert=True, **pool_kw)
+                msg = _build_message(result, is_action_alert=True, **msg_kw)
                 if reason == "tier_upgrade_to_deep_value":
                     msg = "🚨 *MARKET UPGRADE: Dropped deeper into DEEP VALUE zone!*\n\n" + msg
                 elif reason.startswith("deeper_dip_detected"):
@@ -245,16 +229,14 @@ def main() -> None:
                     reason,
                 )
                 if daily_update or send_status:
-                    state_info = load_state()
-                    last_date = state_info.get("last_alert_date", "earlier in this dip")
-                    note = f"Dip alert already sent on {last_date}. Awaiting Deep Value upgrade or next dip cycle."
-                    msg = _build_message(result, is_action_alert=False, allocation_note=note, **pool_kw)
+                    note = None
+                    msg = _build_message(result, is_action_alert=False, allocation_note=note, **msg_kw)
                     should_deliver = True
                     message_to_send = msg
         else:
             if daily_update or send_status:
                 logger.info("Market not in value zone, sending daily PE status update.")
-                msg = _build_message(result, is_action_alert=False, **pool_kw)
+                msg = _build_message(result, is_action_alert=False, **msg_kw)
                 should_deliver = True
                 message_to_send = msg
             else:
@@ -290,9 +272,6 @@ def main() -> None:
 
             if record_state:
                 record_alert_sent(result.as_of, result.current_pe, result.valuation_tier)
-                invest, _ = pe_pool.plan(pool_state["balance"], result.valuation_tier)
-                pool_state = pe_pool.spend(pool_state, invest, date.today())
-        pe_pool.save_pool(pool_state)
 
     except Exception as exc:
         # Pipeline error — alert on every channel that works
