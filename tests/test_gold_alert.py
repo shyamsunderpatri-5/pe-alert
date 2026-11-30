@@ -106,9 +106,11 @@ class TestDeadline:
         st = base_state(month="2027-02", last_check_date="2027-02-27")
         st2, msgs = run(12990.0, date(2027, 2, 28), st)
         assert any(m.startswith("BUY TODAY") for m in msgs)
-        summary = [m for m in msgs if "Gold month over" in m]
-        assert len(summary) == 1 and "First buy alert sent at ₹12,990/g" in summary[0]
+        assert not any("Gold month over" in m for m in msgs)  # summary waits for next month
         assert sum((m.startswith("BUY TODAY")) or m.startswith("BUY ALERT") for m in msgs) == 1
+        _, msgs3 = run(13000.0, date(2027, 3, 1), st2)
+        summary = [m for m in msgs3 if "Gold month over: February 2027" in m]
+        assert len(summary) == 1 and "First buy alert sent at ₹12,990/g" in summary[0]
 
     def test_deadline_beyond_month_length_capped(self):
         st = base_state(month="2027-02", last_check_date="2027-02-27")
@@ -119,8 +121,18 @@ class TestDeadline:
         st = base_state(month="2028-02", last_check_date="2028-02-28",
                         alerts_sent=["start_of_month", "buy_alert", "deadline_alert"],
                         bought_price=12900.0)
-        _, msgs = run(12990.0, date(2028, 2, 29), st)
-        assert any("Gold month over" in m for m in msgs)
+        st2, msgs = run(12990.0, date(2028, 2, 29), st)
+        assert not any("Gold month over" in m for m in msgs)
+        _, msgs2 = run(12990.0, date(2028, 3, 1), st2)
+        assert any("Gold month over: February 2028" in m for m in msgs2)
+
+    def test_last_day_reminder_says_today(self):
+        st = base_state(alerts_sent=["start_of_month", "buy_alert"], bought_price=12900.0,
+                        last_check_date="2026-11-29")
+        _, msgs = run(12990.0, date(2026, 11, 30), st)
+        reminder = [m for m in msgs if "Month-end reminder" in m]
+        assert len(reminder) == 1 and "TODAY (last day of the month)" in reminder[0]
+        assert not any("Gold month over" in m for m in msgs)
 
     def test_no_deadline_before_day(self):
         _, msgs = run(12990.0, date(2026, 11, 27), base_state())

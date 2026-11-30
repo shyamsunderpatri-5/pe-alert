@@ -353,7 +353,7 @@ def process_gold_price(
     if rolled_over:
         logger.info("New month detected (%s -> %s). Resetting monthly tracking.",
                     st.get("month"), current_month_str)
-        # Missed month-end summary for the previous month (e.g. last-day run failed)? Send it now.
+        # Month-end summary for the previous month is sent here, on the first run of the new month.
         prev_month = st.get("month")
         if prev_month and "month_summary" not in set(st.get("alerts_sent", [])) \
                 and st.get("month_high") is not None and st.get("month_low") is not None:
@@ -463,18 +463,16 @@ def process_gold_price(
             msg = (
                 f"📅 Month-end reminder (Day {day_of_month}): {alert_note} "
                 f"(program only tracks alerts sent, not your actual order). "
-                f"If you already invested, no action needed; if not, invest your ₹{monthly_amount:,} before month-end. "
+                f"If you already invested, no action needed; if not, invest your ₹{monthly_amount:,} "
+                f"{'TODAY (last day of the month)' if is_last_day else 'before month-end'}. "
                 f"Today 22K is ₹{round(today_price):,}/g. Month high: ₹{round(month_high):,}/g."
             )
             messages.append(msg)
             alerts_sent.add("deadline_alert")
             logger.info("DEADLINE REMINDER sent on day %d (prior alert recorded).", day_of_month)
 
-    # 4. End of Month Summary (on last day of month)
-    if is_last_day and "month_summary" not in alerts_sent:
-        msg = format_month_summary_msg(month_display, month_high, month_low, st.get("bought_price"))
-        messages.append(msg)
-        alerts_sent.add("month_summary")
+    # 4. End of Month Summary is sent on the FIRST run of the next month (see rollover above),
+    #    so it never says "month over" while the last day is still in progress.
 
     # 5. Daily Status — once per day, only if no other message was generated today
     if not messages and st.get("status_sent_date") != today_str and last_check_date != today_str:
@@ -713,12 +711,14 @@ def run_test_suite() -> bool:
         current_date=date(2026, 11, 30),  # Nov 30 is last day of November
         state=st_prev,
     )
-    assert any("Gold month over" in m for m in msgs), f"Expected month summary, got {msgs}"
+    assert not any("Gold month over" in m for m in msgs), f"Summary must wait for next month: {msgs}"
+    st, msgs = process_gold_price(today_price=12950.0, current_date=date(2026, 12, 1), state=st)
+    assert any("Gold month over: November 2026" in m for m in msgs), f"Expected month summary, got {msgs}"
     summary_msg = next(m for m in msgs if "Gold month over" in m)
     assert "High ₹13,200/g" in summary_msg
     assert "Low ₹12,750/g" in summary_msg
     assert "First buy alert sent at ₹12,800/g" in summary_msg
-    print("✅ TEST 5: Month-End Summary on Last Day of Month")
+    print("✅ TEST 5: Month-End Summary on First Run of Next Month")
     print(f"   Message: \"{msgs[0]}\"\n")
     passed += 1
 
@@ -830,8 +830,10 @@ def run_test_suite() -> bool:
     st, msgs = process_gold_price(today_price=12990.0, current_date=date(2027, 2, 28), state=st_prev,
                                   deadline_day=28)
     assert sum(m.startswith("BUY TODAY") for m in msgs) == 1
+    assert not any("Gold month over" in m for m in msgs)
+    _, msgs = process_gold_price(today_price=13000.0, current_date=date(2027, 3, 1), state=st)
     assert any("Gold month over: February 2027" in m and "₹12,990" in m for m in msgs)
-    print("✅ TEST 11: Feb 28 deadline + month-end summary on same day")
+    print("✅ TEST 11: Feb 28 deadline; month-end summary on Mar 1")
     passed += 1
 
     # Test 12: Invalid API price is rejected before touching state

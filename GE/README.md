@@ -152,6 +152,6 @@ python gold_alert.py --check-now
 - **Deadline Alert (28th):**
   > BUY TODAY: No dip came this month. Today is the 28th. Invest your ₹22,000 today at 22K ₹11,120/g.
 
-- **Month Summary:**
-  > Gold month over: November 2026. High ₹11,250/g, Low ₹10,950/g. You bought at ₹10,950/g.
+- **Month Summary (sent on the 1st of the next month):**
+  > Gold month over: November 2026. High ₹11,250/g, Low ₹10,950/g. First buy alert sent at ₹10,950/g.
 
