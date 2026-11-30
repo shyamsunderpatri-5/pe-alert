@@ -17,7 +17,7 @@ So: change code locally → commit → push. Nothing is copied by hand. Schedule
 |---|---|---|
 | `~/app` | git clone of this repo | yes (auto-updated) |
 | `~/app/.env`, `~/app/GE/.env` | Telegram / email secrets | no (git-ignored) |
-| `~/data/gold_state.json`, `alert_state.json`, `pe_pool.json` | alert history, PE pool | no |
+| `~/data/gold_state.json`, `alert_state.json` | gold buys this month, PE alert history | no |
 | `~/data/logs/*.log` | gold, pe, deploy logs (cleared monthly) | no |
 | `~/venv` | Python packages | no |
 
@@ -25,7 +25,7 @@ So: change code locally → commit → push. Nothing is copied by hand. Schedule
 | Job | When | Act on a buy signal |
 |---|---|---|
 | Gold (IBJA India rate, 22K + 24K, shop grams) — 2 buys of ₹11,000/month | 12:05 PM, retried every 30 min till 2:35 PM, Mon–Fri | same day: GOLDBEES before 3:30 PM, or pay the shop |
-| PE (NIFTY 500) + ₹10,000/month carry-forward pool | 9:30 PM Mon–Fri | next trading day before 2 PM |
+| PE (NIFTY 500) — buy alerts give a % of your remaining money | 9:30 PM Mon–Fri | next trading day before 2 PM |
 
 ## Useful commands (from this PC)
 ```sh
