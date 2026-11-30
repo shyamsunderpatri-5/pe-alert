@@ -7,6 +7,7 @@ notifications through the configured channels.
 """
 
 import argparse
+from datetime import date
 import io
 import logging
 import sys
@@ -27,6 +28,7 @@ from data_source import fetch_pe_history
 from evaluator import evaluate
 from notifiers import REGISTRY
 from state_manager import load_state, record_alert_sent, should_send_alert
+import pool as pe_pool
 
 try:
     from dotenv import load_dotenv
@@ -48,7 +50,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _CONFIG_PATH = _REPO_ROOT / "config.yaml"
 
 
-def _build_message(r, is_action_alert: bool = True, allocation_note: str | None = None) -> str:
+def _build_message(r, is_action_alert: bool = True, allocation_note: str | None = None,
+                   pool_balance: int | None = None, monthly_amount: int | None = None) -> str:
     """Format an actionable, tier-based alert message for capital deployment with 5-day history."""
 
     if r.triggered and is_action_alert:
@@ -76,7 +79,29 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
         "🎯 *STRATEGY 2 DEPLOYMENT GUIDELINES:*",
     ]
 
-    if is_action_alert and r.valuation_tier == "DEEP_VALUE":
+    bal = pool_balance
+    if bal is not None:
+        rupee = pe_pool.inr
+        monthly = f"₹{rupee(monthly_amount)}/month" if monthly_amount else "monthly amount"
+        if is_action_alert and r.triggered:
+            invest, reserve = pe_pool.plan(bal, r.valuation_tier)
+            msg_lines.append(f"• *Your PE pool:* ₹{rupee(bal)} ({monthly}, unused months carried forward)")
+            msg_lines.append(f"• 🟢 *INVEST NOW: ₹{rupee(invest)}*")
+            if reserve:
+                msg_lines.append(f"• *Keep in reserve:* ₹{rupee(reserve)} for a deeper dip (Deep Value)")
+        elif r.triggered:
+            msg_lines.append(
+                f"• *Guidance:* In `{r.valuation_tier}` zone, waiting for deeper dip (1.5%+) or cooldown expiry. "
+                "(Program tracks alerts sent, not your actual order.)"
+            )
+            msg_lines.append(f"• *Your PE pool (not invested yet):* ₹{rupee(bal)} — carries forward")
+        else:
+            msg_lines.append(f"• *Guidance:* {r.action_guidance}")
+            msg_lines.append(
+                f"• *Your PE pool:* ₹{rupee(bal)} — do NOT invest; it carries forward to next month "
+                f"(+{monthly}) until a buy alert."
+            )
+    elif is_action_alert and r.valuation_tier == "DEEP_VALUE":
         msg_lines.extend([
             "• *Small Pool (₹10k - ₹15k):* Deploy 100% now.",
             "• *Large Pool (₹30k - ₹50k+):* 🟢 Deploy remaining 50% reserve now! (Peak market bargain)",
@@ -168,6 +193,11 @@ def main() -> None:
             result.valuation_tier,
         )
 
+        # Pool: add this month's amount (carry-forward), shown in every message
+        monthly_amount = int(cfg.get("pool", {}).get("monthly_amount", 10000))
+        pool_state = pe_pool.accrue(pe_pool.load_pool(), date.today(), monthly_amount)
+        pool_kw = dict(pool_balance=int(pool_state["balance"]), monthly_amount=monthly_amount)
+
         # 3. Notify with Daily PE Digest & Monthly Allocation Discipline
         daily_update = cfg.get("notify", {}).get("daily_update", False)
         send_status = cfg.get("notify", {}).get("send_status_when_no_alert", False)
@@ -198,7 +228,7 @@ def main() -> None:
 
             if send_ok:
                 logger.info("Trigger condition MET (%s): Sending actionable BUY alert.", reason)
-                msg = _build_message(result, is_action_alert=True)
+                msg = _build_message(result, is_action_alert=True, **pool_kw)
                 if reason == "tier_upgrade_to_deep_value":
                     msg = "🚨 *MARKET UPGRADE: Dropped deeper into DEEP VALUE zone!*\n\n" + msg
                 elif reason.startswith("deeper_dip_detected"):
@@ -215,13 +245,13 @@ def main() -> None:
                     state_info = load_state()
                     last_date = state_info.get("last_alert_date", "earlier in this dip")
                     note = f"Dip alert already sent on {last_date}. Awaiting Deep Value upgrade or next dip cycle."
-                    msg = _build_message(result, is_action_alert=False, allocation_note=note)
+                    msg = _build_message(result, is_action_alert=False, allocation_note=note, **pool_kw)
                     should_deliver = True
                     message_to_send = msg
         else:
             if daily_update or send_status:
                 logger.info("Market not in value zone, sending daily PE status update.")
-                msg = _build_message(result, is_action_alert=False)
+                msg = _build_message(result, is_action_alert=False, **pool_kw)
                 should_deliver = True
                 message_to_send = msg
             else:
@@ -257,13 +287,16 @@ def main() -> None:
 
             if record_state:
                 record_alert_sent(result.as_of, result.current_pe, result.valuation_tier)
+                invest, _ = pe_pool.plan(pool_state["balance"], result.valuation_tier)
+                pool_state = pe_pool.spend(pool_state, invest, date.today())
+        pe_pool.save_pool(pool_state)
 
     except Exception as exc:
         # Pipeline error — alert on every channel that works
         # (HTTP 403/timeout, schema change, stale data, etc. are NEVER hidden by quiet mode)
         error_msg = (
             f"🔴 PE alert job FAILED ({type(exc).__name__}): {exc}\n"
-            "No buy/no-buy decision could be made today. Check GitHub Actions logs."
+            "No buy/no-buy decision could be made today. Check the server log (logs/pe.log)."
         )
         for ch_name, ch in channels:
             try:

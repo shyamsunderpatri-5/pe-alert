@@ -16,5 +16,5 @@ build/
 .pytest_cache/
 
 # Oracle server runtime state
-GE/etf_state.json
+data/
 logs/

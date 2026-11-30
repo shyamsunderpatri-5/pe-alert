@@ -1,29 +1,44 @@
 # Oracle Cloud deployment (Always Free)
 
-Both alerts run on an Oracle Cloud Always Free VM (VM.Standard.E2.1.Micro, Ubuntu 22.04,
+Both alerts run on an Oracle Cloud **Always Free** VM (VM.Standard.E2.1.Micro, Ubuntu 22.04,
 timezone Asia/Kolkata). GitHub Actions schedules are disabled (manual trigger only).
 
-| Alert | Program | Schedule (IST) | Act on a buy signal |
-|---|---|---|---|
-| Gold ETF (GOLDBEES) | `GE/etf_alert.py` | every 15 min, Mon–Fri 9:15–15:30 | immediately, before 3:30 PM |
-| NIFTY 500 PE | `src/main.py` | 9:30 PM, Mon–Fri | next trading day, before 2 PM |
+## How code gets to the server — just `git push`
+The server has a read-only deploy key and checks GitHub `main` every 5 minutes (`deploy/update.sh`):
+1. new commit found → `git reset --hard origin/main`, install requirements
+2. run the full test suite on the server
+3. tests pass → reload cron from `deploy/crontab`, Telegram "✅ Server updated to <sha>"
+4. tests fail → roll back to the previous version, Telegram "❌ … kept previous version"
 
-Server layout: `~/alerts` (code, `.env`, `GE/.env`, `state/`, `GE/etf_state.json`, `logs/`), venv in `~/alerts/.venv`.
-Wrappers `run_etf.sh` / `run_pe.sh` use `flock` so runs never overlap. Logs: `~/alerts/logs/*.log` (cleared monthly).
+So: change code locally → commit → push. Nothing is copied by hand. Schedules live in `deploy/crontab`.
 
-## Common commands (from this PC)
+## Server layout
+| Path | What | Touched by git? |
+|---|---|---|
+| `~/app` | git clone of this repo | yes (auto-updated) |
+| `~/app/.env`, `~/app/GE/.env` | Telegram / email secrets | no (git-ignored) |
+| `~/data/gold_state.json`, `alert_state.json`, `pe_pool.json` | alert history, PE pool | no |
+| `~/data/logs/*.log` | gold, pe, deploy logs (cleared monthly) | no |
+| `~/venv` | Python packages | no |
+
+## Schedules (IST)
+| Job | When | Act on a buy signal |
+|---|---|---|
+| Gold (IBJA India rate, 22K + 24K, shop grams) | 12:05 PM, retried every 30 min till 2:35 PM, Mon–Sat | same day: ETF before 3:30 PM, or pay the shop |
+| PE (NIFTY 500) + ₹10,000/month carry-forward pool | 9:30 PM Mon–Fri | next trading day before 2 PM |
+
+## Useful commands (from this PC)
 ```sh
-ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP>                       # log in
-ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP> 'tail -50 ~/alerts/logs/etf.log'
-# Push code updates (keeps server state and .env files):
-tar czf - src config.yaml requirements.txt GE/etf_alert.py | ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP> 'tar xzf - -C ~/alerts'
+ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP>
+ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP> 'tail -40 ~/data/logs/gold.log ~/data/logs/deploy.log'
+ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP> 'bash ~/app/deploy/update.sh --force'   # deploy now
 ```
 
-## Settings (`~/alerts/GE/.env`)
-`ETF_SYMBOL` (default GOLDBEES), `MONTHLY_AMOUNT`, `DIP_PERCENT`, `ONE_DAY_FALL_PERCENT`,
-`DEADLINE_DAY`, `DEADLINE_TIME` (14:00), `STATUS_TIME` (15:15).
+## Settings
+- Gold (`~/app/GE/.env`): `MONTHLY_AMOUNT`, `SHOP_ACCOUNTS` (default `11000,11000`), `DIP_PERCENT`, `ONE_DAY_FALL_PERCENT`, `DEADLINE_DAY`.
+- PE (`config.yaml`): `pool.monthly_amount` (₹10,000). MILD_VALUE alert → invest 50% of pool; DEEP_VALUE → 100%.
 
 ## Staying free
 Only Always Free resources are used (E2.1.Micro VM, ~47 GB boot volume, VCN). Never upgrade the account
-to Pay As You Go. Oracle may reclaim Always Free VMs that stay idle for 7 days; if the daily
-3:15 PM ETF update stops arriving on trading days, check the instance in the Oracle console.
+to Pay As You Go. Oracle may reclaim idle Always Free VMs; if the daily gold update stops arriving,
+check the instance in the Oracle console.

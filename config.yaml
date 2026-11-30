@@ -21,3 +21,7 @@ notify:
 retry:
   attempts: 3
   backoff_seconds: 5
+
+pool:
+  monthly_amount: 10000   # ₹ added every month; if no buy alert, it carries forward to next month
+                          # MILD_VALUE alert -> invest 50% of pool, DEEP_VALUE -> invest 100%

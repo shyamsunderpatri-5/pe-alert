@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 # Resolve state file relative to repository root
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_STATE_FILE = _REPO_ROOT / "state" / "alert_state.json"
+_STATE_FILE = Path(os.getenv("PE_STATE_FILE", str(_REPO_ROOT / "state" / "alert_state.json")))
 
 
 def load_state() -> dict:

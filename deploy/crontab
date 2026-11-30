@@ -1,0 +1,16 @@
+# Managed from GitHub (deploy/crontab) — installed automatically by deploy/update.sh.
+# Server timezone is Asia/Kolkata (IST).
+SHELL=/bin/bash
+
+# Auto-deploy: pull new code from GitHub every 5 min (tests must pass, else rollback)
+*/5 * * * * cp "$HOME/app/deploy/update.sh" /tmp/update.sh && bash /tmp/update.sh
+
+# Gold: IBJA AM rate is published ~12 noon. Check 12:05 PM, retry every 30 min till 2:35 PM, Mon-Sat.
+# (Runs once per day; later runs the same day send nothing.)
+5,35 12-14 * * 1-6 "$HOME/app/deploy/run.sh" gold
+
+# PE: 9:30 PM Mon-Fri, after NSE publishes the day's closing PE
+30 21 * * 1-5 "$HOME/app/deploy/run.sh" pe
+
+# Clear logs on the 1st of every month
+0 1 1 * * find "$HOME/data/logs" -name '*.log' -exec truncate -s 0 {} +

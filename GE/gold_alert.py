@@ -44,7 +44,7 @@ logger = logging.getLogger("gold_alert")
 
 _BASE_DIR = Path(__file__).resolve().parent
 _ENV_PATH = _BASE_DIR / ".env"
-_STATE_FILE = _BASE_DIR / "gold_state.json"
+_STATE_FILE = Path(os.getenv("GOLD_STATE_FILE", str(_BASE_DIR / "gold_state.json")))
 
 if _ENV_PATH.is_file():
     load_dotenv(_ENV_PATH)
@@ -59,7 +59,10 @@ MONTHLY_AMOUNT = int(os.getenv("MONTHLY_AMOUNT", "22000"))
 DIP_PERCENT = float(os.getenv("DIP_PERCENT", "1.5"))
 ONE_DAY_FALL_PERCENT = float(os.getenv("ONE_DAY_FALL_PERCENT", "1.0"))
 DEADLINE_DAY = int(os.getenv("DEADLINE_DAY", "28"))
-CHECK_TIME = os.getenv("CHECK_TIME", "18:30")
+CHECK_TIME = os.getenv("CHECK_TIME", "12:35")
+# Gold shop savings accounts (₹ each) — message shows grams of 22K each amount reserves today
+SHOP_ACCOUNTS = [int(x) for x in os.getenv("SHOP_ACCOUNTS", "11000,11000").split(",") if x.strip()]
+IBJA_URL = "https://ibjarates.com/"
 RETRY_GAP_SECONDS = int(os.getenv("RETRY_GAP_SECONDS", "300"))
 
 # IST is a fixed UTC+05:30 offset (no DST): identical on Windows and UTC Linux, no tzdata needed
@@ -187,6 +190,88 @@ def calculate_22k_inr_per_gram(usd_oz: float, usd_inr: float) -> tuple[float, fl
     return round(price_24k, 2), round(price_22k, 2)
 
 
+def parse_ibja_html(page: str) -> dict[str, dict[date, tuple[float, float]]]:
+    """
+    Parse IBJA's AM and PM rate tables (₹ per 10 g) into
+    {"am": {date: (24K_per_g, 22K_per_g)}, "pm": {...}}  (999 = 24K, 916 = 22K).
+    """
+    import html as _html
+    import re as _re
+    out: dict[str, dict[date, tuple[float, float]]] = {"am": {}, "pm": {}}
+    for sess in ("am", "pm"):
+        i = page.find(f'id="tab-{sess}"')
+        if i < 0:
+            continue
+        j = page.find("</table>", i)
+        seg = page[i:j if j > 0 else i + 20000]
+        header: list[str] | None = None
+        for row in _re.findall(r"<tr[^>]*>(.*?)</tr>", seg, flags=_re.S):
+            cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip()
+                     for c in _re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, flags=_re.S)]
+            if not cells:
+                continue
+            if header is None and "999" in cells and "916" in cells:
+                header = cells
+                continue
+            if header is None or not _re.fullmatch(r"\d{2}/\d{2}/\d{4}", cells[0]):
+                continue
+            try:
+                d = datetime.strptime(cells[0], "%d/%m/%Y").date()
+                p999 = float(cells[header.index("999")].replace(",", "")) / 10.0
+                p916 = float(cells[header.index("916")].replace(",", "")) / 10.0
+            except (ValueError, IndexError):
+                continue
+            if is_valid_22k_price(p916) and p999 > p916:
+                out[sess][d] = (round(p999, 2), round(p916, 2))
+    return out
+
+
+def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20) -> dict[str, dict[date, tuple[float, float]]]:
+    """Download and parse IBJA benchmark rates (the rates Indian jewellers use)."""
+    last_err: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(IBJA_URL, timeout=30, headers={
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+            resp.raise_for_status()
+            rates = parse_ibja_html(resp.text)
+            if not rates["am"] and not rates["pm"]:
+                raise ValueError("IBJA page had no rate tables (layout changed?)")
+            return rates
+        except Exception as exc:
+            last_err = exc
+            logger.warning("IBJA fetch attempt %d/%d failed: %s", attempt, retries, exc)
+            if attempt < retries:
+                time.sleep(retry_gap_sec)
+    raise RuntimeError(f"Could not fetch IBJA gold rates: {last_err}")
+
+
+def ibja_today(rates: dict, today: date) -> tuple[float, float, tuple[date, float] | None] | None:
+    """Today's AM (24K, 22K, (prev_date, prev_22K)) or None if today's AM rate isn't published yet."""
+    am = rates.get("am", {})
+    if today not in am:
+        return None
+    p24, p22 = am[today]
+    prev_days = sorted(d for d in am if d < today)
+    prev = (prev_days[-1], am[prev_days[-1]][1]) if prev_days else None
+    return p24, p22, prev
+
+
+def format_price_block(p22: float, p24: float | None, rate_date: date | None,
+                       shop_accounts: list[int] | None = None) -> str:
+    """Indian price lines + grams of 22K each shop account amount reserves at today's rate."""
+    accounts = SHOP_ACCOUNTS if shop_accounts is None else shop_accounts
+    when = f" (IBJA AM, {rate_date.strftime('%d %b %Y')})" if rate_date else ""
+    line24 = f" | 24K ₹{round(p24):,}/g" if p24 else ""
+    lines = [f"💰 India rate{when}: 22K ₹{round(p22):,}/g{line24}"]
+    if accounts and p22 > 0:
+        each = " · ".join(f"₹{a:,} → {a / p22:.3f} g" for a in accounts)
+        total = sum(accounts)
+        lines.append(f"🏪 Shop (22K): {each}" + (f" · total ₹{total:,} → {total / p22:.3f} g" if len(accounts) > 1 else ""))
+    lines.append("📈 Gold ETF: buy before 3:30 PM today. Shop rate may be slightly above IBJA; GST extra.")
+    return "\n".join(lines)
+
+
 def get_live_gold_price(
     retries: int = 3,
     retry_gap_sec: int = RETRY_GAP_SECONDS,
@@ -308,6 +393,9 @@ def process_gold_price(
     dip_percent: float = DIP_PERCENT,
     one_day_fall_percent: float = ONE_DAY_FALL_PERCENT,
     deadline_day: int = DEADLINE_DAY,
+    price_24k: float | None = None,
+    rate_date: date | None = None,
+    shop_accounts: list[int] | None = None,
 ) -> tuple[dict, list[str]]:
     """
     Pure evaluation logic for a daily gold price observation.
@@ -524,6 +612,9 @@ def process_gold_price(
     st["last_check_date"] = today_str
     st["alerts_sent"] = sorted(alerts_sent)
 
+    # Every message except the month summary carries today's India price + shop grams
+    block = format_price_block(today_price, price_24k, rate_date, shop_accounts)
+    messages = [m if m.startswith("Gold month over") else f"{m}\n\n{block}" for m in messages]
     return st, messages
 
 
@@ -543,13 +634,34 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
     st = load_state()
     ref = st.get("last_price", st.get("yesterday_price"))
 
+    p24k: float | None = None
+    rate_date: date | None = None
     if simulated_price is not None:
         p22k = simulated_price
         logger.info("Using SIMULATED 22K gold price: ₹%.2f/g", p22k)
     else:
-        _, p22k = get_live_gold_price(retries=3, retry_gap_sec=RETRY_GAP_SECONDS, reference_price=ref)
+        today = current_date or today_ist()
+        try:
+            rates = fetch_ibja_rates()
+        except Exception as exc:
+            if st.get("fail_notified") != today.isoformat() and send_telegram(
+                    f"⚠️ Gold rate check failed ({exc}). Will retry in 30 min."):
+                st["fail_notified"] = today.isoformat()
+                save_state(st)
+            raise
+        found = ibja_today(rates, today)
+        if found is None:
+            logger.info("IBJA AM rate for %s not published yet (holiday or too early) — nothing to do.", today)
+            return True
+        p24k, p22k, prev = found
+        rate_date = today
+        if prev and st.get("last_check_date") != today.isoformat():
+            # "Yesterday" = previous IBJA publishing day's official rate (not our sampling time)
+            st["last_price"], st["last_check_date"] = prev[1], prev[0].isoformat()
+        logger.info("IBJA %s AM: 24K ₹%.2f/g | 22K ₹%.2f/g | prev %s", today, p24k, p22k, prev)
 
-    updated_state, messages = process_gold_price(today_price=p22k, state=st, current_date=current_date)
+    updated_state, messages = process_gold_price(today_price=p22k, state=st, current_date=current_date,
+                                                  price_24k=p24k, rate_date=rate_date)
 
     print("\n" + "=" * 60)
     print("  GOLD 22K DAILY EVALUATION RESULT")
