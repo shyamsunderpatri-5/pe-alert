@@ -2,10 +2,10 @@ name: Daily Gold Price Alert
 
 on:
   schedule:
-    # 07:30 UTC every day = 1:00 PM IST (retail gold rates are set by morning).
-    # GitHub often starts scheduled runs 7-9 hours late; at 1 PM IST even a 9h delay
-    # still lands before midnight IST, so the run is counted on the correct date.
-    - cron: "30 7 * * *"
+    # 00:30 UTC every day = 6:00 AM IST. Price source is live spot XAU->INR, so early is fine.
+    # GitHub often starts scheduled runs 7-9 hours late; at 6 AM IST the alert still arrives
+    # by ~3 PM IST, inside market/shop hours, and never crosses into the next IST date.
+    - cron: "30 0 * * *"
   workflow_dispatch:       # manual test trigger from GitHub Actions tab
 
 permissions:
