@@ -24,7 +24,7 @@ So: change code locally → commit → push. Nothing is copied by hand. Schedule
 ## Schedules (IST)
 | Job | When | Act on a buy signal |
 |---|---|---|
-| Gold (IBJA India rate, 22K + 24K, shop grams) | 12:05 PM, retried every 30 min till 2:35 PM, Mon–Sat | same day: ETF before 3:30 PM, or pay the shop |
+| Gold (IBJA India rate, 22K + 24K, shop grams) — 2 buys of ₹11,000/month | 12:05 PM, retried every 30 min till 2:35 PM, Mon–Fri | same day: GOLDBEES before 3:30 PM, or pay the shop |
 | PE (NIFTY 500) + ₹10,000/month carry-forward pool | 9:30 PM Mon–Fri | next trading day before 2 PM |
 
 ## Useful commands (from this PC)
@@ -35,8 +35,12 @@ ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP> 'bash ~/app/deploy/update.sh --force'  
 ```
 
 ## Settings
-- Gold (`~/app/GE/.env`): `MONTHLY_AMOUNT`, `SHOP_ACCOUNTS` (default `11000,11000`), `DIP_PERCENT`, `ONE_DAY_FALL_PERCENT`, `DEADLINE_DAY`.
-- PE (`config.yaml`): `pool.monthly_amount` (₹10,000). MILD_VALUE alert → invest 50% of pool; DEEP_VALUE → 100%.
+- Gold (`~/app/GE/.env`): `BUY_AMOUNTS` (`11000,11000`), `BUY1_DEADLINE` (15), `BUY2_DEADLINE` (28),
+  `BUY2_BELOW_BUY1_PCT` (1.0), `DIP_PERCENT` (1.5), `ONE_DAY_FALL_PERCENT` (1.0).
+  Buy 1 (1st–15th): first day 22K is 1.5% below month high or falls 1% in a day, else on the 15th.
+  Buy 2 (16th–28th): first day 22K is 1% below Buy 1 (or a dip at/below Buy 1), else on the 28th.
+  Weekend deadlines move back to Friday; a buy missed by month end is flagged on the 1st.
+- PE (`config.yaml`): buy alerts give a % of your remaining PE money (ladder in `src/pool.py`), lump sum in Parag Parikh Flexi Cap Fund – Direct Growth.
 
 ## Staying free
 Only Always Free resources are used (E2.1.Micro VM, ~47 GB boot volume, VCN). Never upgrade the account

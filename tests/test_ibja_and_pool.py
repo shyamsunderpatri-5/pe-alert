@@ -48,7 +48,7 @@ class TestPriceBlock:
         _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 10), state=st,
                                         price_24k=12770.0, rate_date=date(2026, 11, 10),
                                         shop_accounts=[11000, 11000])
-        assert msgs[0].startswith("BUY ALERT") and "🏪 Shop (22K): ₹11,000 → 0.940 g" in msgs[0]
+        assert msgs[0].startswith("🟢 GOLD BUY 1 of 2") and "🏪 Shop (22K): ₹11,000 → 0.940 g" in msgs[0]
         old = dict(st, month="2026-10")
         _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 2), state=old, shop_accounts=[11000])
         summary = [m for m in msgs if m.startswith("Gold month over")]
