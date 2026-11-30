@@ -30,10 +30,12 @@ def _df(values, end=TODAY):
 
 # ---------------------------------------------------------------- workflow
 class TestWorkflow:
-    def test_cron_runs_mon_to_fri_after_close(self):
-        text = (ROOT / ".github/workflows/pe-alert.yml").read_text(encoding="utf-8")
-        assert 'cron: "0 18 * * 1-5"' in text
-        assert "0-4" not in text.split("cron:")[1].splitlines()[0]
+    def test_github_schedule_disabled_runs_on_oracle(self):
+        # Scheduling moved to the Oracle VM cron (see DEPLOY.md); GitHub is manual-only,
+        # so the two never send duplicate alerts.
+        for wf in ("pe-alert.yml", "gold-alert.yml"):
+            text = (ROOT / ".github/workflows" / wf).read_text(encoding="utf-8")
+            assert "schedule:" not in text and "workflow_dispatch" in text
 
     @pytest.mark.parametrize("wf", ["pe-alert.yml", "gold-alert.yml"])
     def test_state_push_is_not_silently_swallowed(self, wf):
