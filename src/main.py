@@ -51,7 +51,8 @@ _CONFIG_PATH = _REPO_ROOT / "config.yaml"
 
 
 def _build_message(r, is_action_alert: bool = True, allocation_note: str | None = None,
-                   pool_balance: int | None = None, monthly_amount: int | None = None) -> str:
+                   pool_balance: int | None = None, monthly_amount: int | None = None,
+                   fund_name: str = "Parag Parikh Flexi Cap Fund - Direct Growth") -> str:
     """Format an actionable, tier-based alert message for capital deployment with 5-day history."""
 
     if r.triggered and is_action_alert:
@@ -86,7 +87,7 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
         if is_action_alert and r.triggered:
             invest, reserve = pe_pool.plan(bal, r.valuation_tier)
             msg_lines.append(f"• *Your PE pool:* ₹{rupee(bal)} ({monthly}, unused months carried forward)")
-            msg_lines.append(f"• 🟢 *INVEST NOW: ₹{rupee(invest)}*")
+            msg_lines.append(f"• 🟢 *INVEST NOW: ₹{rupee(invest)} lump sum* in *{fund_name}* (one-time purchase, not SIP)")
             if reserve:
                 msg_lines.append(f"• *Keep in reserve:* ₹{rupee(reserve)} for a deeper dip (Deep Value)")
         elif r.triggered:
@@ -98,7 +99,7 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
         else:
             msg_lines.append(f"• *Guidance:* {r.action_guidance}")
             msg_lines.append(
-                f"• *Your PE pool:* ₹{rupee(bal)} — do NOT invest; it carries forward to next month "
+                f"• *Your PE pool:* ₹{rupee(bal)} — do NOT invest in {fund_name} today; it carries forward to next month "
                 f"(+{monthly}) until a buy alert."
             )
     elif is_action_alert and r.valuation_tier == "DEEP_VALUE":
@@ -133,7 +134,8 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
         msg_lines.extend([
             "",
             "📌 *Execution Notes:*",
-            "1. NAV Cutoff: Place orders on the NEXT TRADING DAY before 2:00 PM IST on Coin/Groww/MFCentral for same-day NAV.",
+            f"1. Buy {fund_name} as a ONE-TIME (lump sum) order — not SIP — on the NEXT TRADING DAY before 2:00 PM IST "
+            "(Coin/Groww/MFCentral). Money must reach the fund by 3:00 PM for that day's NAV.",
             "2. PPFAS Horizon: Exit load applies for 2 years (2% in Year 1, 1% in Year 2). Deploy capital for 5+ years only.",
         ])
     else:
@@ -196,7 +198,8 @@ def main() -> None:
         # Pool: add this month's amount (carry-forward), shown in every message
         monthly_amount = int(cfg.get("pool", {}).get("monthly_amount", 10000))
         pool_state = pe_pool.accrue(pe_pool.load_pool(), date.today(), monthly_amount)
-        pool_kw = dict(pool_balance=int(pool_state["balance"]), monthly_amount=monthly_amount)
+        pool_kw = dict(pool_balance=int(pool_state["balance"]), monthly_amount=monthly_amount,
+                       fund_name=cfg.get("pool", {}).get("fund_name", "Parag Parikh Flexi Cap Fund - Direct Growth"))
 
         # 3. Notify with Daily PE Digest & Monthly Allocation Discipline
         daily_update = cfg.get("notify", {}).get("daily_update", False)

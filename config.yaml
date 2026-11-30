@@ -23,5 +23,6 @@ retry:
   backoff_seconds: 5
 
 pool:
+  fund_name: "Parag Parikh Flexi Cap Fund - Direct Growth"   # lump-sum purchase on PE buy alerts (no SIP)
   monthly_amount: 10000   # ₹ added every month; if no buy alert, it carries forward to next month
                           # MILD_VALUE alert -> invest 50% of pool, DEEP_VALUE -> invest 100%
