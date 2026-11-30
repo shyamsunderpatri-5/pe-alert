@@ -14,3 +14,7 @@ build/
 .env.*
 !.env.example
 .pytest_cache/
+
+# Oracle server runtime state
+GE/etf_state.json
+logs/

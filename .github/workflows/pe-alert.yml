@@ -1,13 +1,7 @@
 name: Daily Market PE Alert
 
 on:
-  schedule:
-    # 18:00 UTC Monday through Friday = 11:30 PM IST the same night (after NSE close).
-    # Evaluates SAME DAY's closing PE (NSE data available by ~8 PM IST).
-    # Even with GitHub delays of 3-4 hours, the alert arrives by early morning,
-    # giving you until 2:00 PM IST next trading day to invest.
-    # (Previously "0-4" = Sun-Thu, which wasted Sunday and SKIPPED Friday's close.)
-    - cron: "0 18 * * 1-5"
+  # Scheduled runs moved to the Oracle Cloud server (cron) on 2026-11-30; manual trigger only.
   workflow_dispatch:       # manual test trigger
 
 permissions:
