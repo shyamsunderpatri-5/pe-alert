@@ -555,8 +555,13 @@ def process_gold_price(
                 messages.append(
                     f"⚠️ {missed} gold buy(s) from {prev_display} never got a rate before month end "
                     f"(holidays). Invest that ₹{sum(amounts[len(st['buys']):]):,} today as well.")
+        # Buys confirmed via Telegram (/bought) before this month's first check carry into the new month
+        pending = [b for b in st.get("pending_buys", []) if str(b.get("date", ""))[:7] == current_month_str]
         st = {"month": current_month_str, "month_high": today_price, "month_low": today_price,
-              "start_price": today_price, "buys": [], "alerts_sent": [], "price_sum": 0.0, "price_count": 0}
+              "start_price": today_price, "buys": pending[:len(amounts)], "alerts_sent": [],
+              "price_sum": 0.0, "price_count": 0}
+        if pending:
+            st["last_buy_date"] = pending[-1]["date"]
 
     alerts_sent = set(st.get("alerts_sent", []))
     buys: list[dict] = list(st.get("buys", []))

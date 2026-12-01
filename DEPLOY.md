@@ -27,6 +27,15 @@ So: change code locally → commit → push. Nothing is copied by hand. Schedule
 | Gold (IBJA India rate, 22K + 24K, shop grams) — 2 buys of ₹11,000/month | 12:05 PM, retried every 30 min till 2:35 PM, Mon–Fri | same day: GOLDBEES before 3:30 PM, or pay the shop |
 | PE (NIFTY 500) — buy alerts give a % of your remaining money | 9:30 PM Mon–Fri | next trading day before 2 PM |
 
+## Telegram commands (gold)
+The server reads your messages to the bot every 2 minutes (`GE/bot_commands.py`, log `~/data/logs/bot.log`).
+Only your chat (`TELEGRAM_CHAT_ID`) is obeyed.
+- `/bought 11475` — you bought today at ₹11,475/g (also fixes the price of today's alert buy)
+- `/bought` — you bought today at today's IBJA rate
+- `/skip` — you did NOT buy on the last alert; it is removed and the program keeps watching
+- `/status` — buys this month
+A buy alert is recorded as bought automatically; use these only when you did something different.
+
 ## Useful commands (from this PC)
 ```sh
 ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP>
