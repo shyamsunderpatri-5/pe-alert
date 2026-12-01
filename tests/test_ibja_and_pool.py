@@ -31,6 +31,22 @@ class TestIbja:
         assert (p24, p22) == (12531.6, 11478.9)
         assert prev == (date(2026, 11, 26), 11265.2)
 
+    def test_lagging_history_table_uses_today_box(self):
+        # Real page from 2026-12-01 18:00: history tables end 30 Nov, today box has 1 Dec.
+        page = (Path(__file__).parent / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
+        r = ga.parse_ibja_html(page)
+        assert r["am"][date(2026, 12, 1)] == (12400.6, 11358.9)
+        assert r["pm"][date(2026, 12, 1)] == (12527.1, 11474.8)
+        p24, p22, prev = ga.ibja_today(r, date(2026, 12, 1))
+        assert (p24, p22) == (12400.6, 11358.9)
+        assert prev[0] == date(2026, 11, 30)
+
+    def test_today_box_ignored_when_chart_disagrees(self):
+        page = (Path(__file__).parent / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
+        page = page.replace('id="lblGold999_AM">124006', 'id="lblGold999_AM">999999') \
+                   .replace('id="lblGold999_PM">125271', 'id="lblGold999_PM">999998')
+        assert date(2026, 12, 1) not in ga.parse_ibja_html(page)["am"]
+
     def test_garbage_page(self):
         assert ga.parse_ibja_html("<html>nothing</html>") == {"am": {}, "pm": {}}
 

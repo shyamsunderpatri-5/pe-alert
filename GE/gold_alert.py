@@ -228,7 +228,43 @@ def parse_ibja_html(page: str) -> dict[str, dict[date, tuple[float, float]]]:
                 continue
             if is_valid_22k_price(p916) and p999 > p916:
                 out[sess][d] = (round(p999, 2), round(p916, 2))
+    _add_today_box(page, out)
     return out
+
+
+def _add_today_box(page: str, out: dict[str, dict[date, tuple[float, float]]]) -> None:
+    """
+    IBJA's AM/PM history tables sometimes lag a day behind (seen 2026-12-01) while the
+    "today" box (lblGold999_AM etc.) already has the new rate. The box carries no date, so
+    take it from the gold chart's last label, and only trust it when the chart's last 999
+    value matches the box's AM or PM figure.
+    """
+    import html as _html
+    import json as _json
+    import re as _re
+
+    def span(name: str) -> float | None:
+        m = _re.search(rf'id="{name}"[^>]*>\s*([\d,]+)', page)
+        return float(m.group(1).replace(",", "")) if m else None
+
+    m = _re.search(r'id="HdnGold"\s+value="([^"]*)"', page)
+    if not m:
+        return
+    try:
+        chart = _json.loads(_html.unescape(m.group(1)))
+        d = datetime.strptime(chart["labels"][-1], "%d/%m/%Y").date()
+        chart_999 = float(chart["purity999"][-1])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return
+    box = {s: (span(f"lblGold999_{s.upper()}"), span(f"lblGold916_{s.upper()}")) for s in ("am", "pm")}
+    if chart_999 not in (box["am"][0], box["pm"][0]):
+        return
+    for sess, (p999, p916) in box.items():
+        if d in out[sess] or not p999 or not p916:
+            continue
+        p999, p916 = p999 / 10.0, p916 / 10.0
+        if is_valid_22k_price(p916) and p999 > p916:
+            out[sess][d] = (round(p999, 2), round(p916, 2))
 
 
 def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20) -> dict[str, dict[date, tuple[float, float]]]:
