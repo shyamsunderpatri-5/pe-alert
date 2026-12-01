@@ -36,9 +36,10 @@ ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP> 'bash ~/app/deploy/update.sh --force'  
 
 ## Settings
 - Gold (`~/app/GE/.env`): `BUY_AMOUNTS` (`11000,11000`), `BUY1_DEADLINE` (15), `BUY2_DEADLINE` (28),
-  `BUY2_BELOW_BUY1_PCT` (1.0), `DIP_PERCENT` (1.5), `ONE_DAY_FALL_PERCENT` (1.0).
-  Buy 1 (1st–15th): first day 22K is 1.5% below month high or falls 1% in a day, else on the 15th.
-  Buy 2 (16th–28th): first day 22K is 1% below Buy 1 (or a dip at/below Buy 1), else on the 28th.
+  `BUY2_BELOW_BUY1_PCT` (1.0), `BELOW_AVG_PCT` (3.0), `AVG_DAYS` (30).
+  The 30-day average comes from IBJA's daily history (~80 days on ibjarates.com), so it crosses months.
+  Buy 1 (1st–15th): first day 22K is 3% below its 30-day average, else on the 15th.
+  Buy 2 (16th–28th): first day 22K is 3% below its 30-day average or 1% below Buy 1, else on the 28th.
   Weekend deadlines move back to Friday; a buy missed by month end is flagged on the 1st.
 - PE (`config.yaml`): buy alerts give a % of your remaining PE money (ladder in `src/pool.py`), lump sum in Parag Parikh Flexi Cap Fund – Direct Growth.
 

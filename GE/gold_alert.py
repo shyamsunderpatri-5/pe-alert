@@ -4,14 +4,12 @@ Gold Price Alert Program (GE)
 Watches the 22K gold price in India daily and sends Telegram alerts when
 an optimal buying opportunity occurs.
 
-Buy rules (exact math):
-1. 22K price per gram in INR = (USD per oz * USDINR rate / 31.1035) * 0.916
-2. Dip rule: today_price <= MONTH_HIGH * (1 - DIP_PERCENT / 100) (default 1.5%)
-3. One-day fall rule: today_price <= yesterday_price * (1 - ONE_DAY_FALL_PERCENT / 100) (default 1.0%)
-4. Deadline alert: if no buy alert sent by DEADLINE_DAY (default 28th), alert on the 28th.
-5. Exactly one buy alert per month. After a buy alert is sent, no further buy alerts for that month.
-6. Start-of-month message on 1st of month.
-7. End-of-month summary on last day of month.
+Price: IBJA AM rate, 916 (22K) and 999 (24K), ₹ per gram.
+Two buys per month (₹11,000 + ₹11,000):
+1. Buy 1 (1st-15th): 22K <= 30-day average * (1 - BELOW_AVG_PCT/100) (default 3%); else on the 15th.
+2. Buy 2 (16th-28th): same 30-day-average rule, or 22K <= Buy 1 * (1 - BUY2_BELOW_BUY1_PCT/100);
+   else on the 28th.
+The 30-day average comes from IBJA's daily history, so it carries across months.
 """
 
 import argparse
@@ -56,8 +54,10 @@ else:
 
 # Configuration defaults
 MONTHLY_AMOUNT = int(os.getenv("MONTHLY_AMOUNT", "22000"))
-DIP_PERCENT = float(os.getenv("DIP_PERCENT", "1.5"))
-ONE_DAY_FALL_PERCENT = float(os.getenv("ONE_DAY_FALL_PERCENT", "1.0"))
+# Buy signal: 22K at least BELOW_AVG_PCT % below its average over the last AVG_DAYS calendar days
+# (spans month boundaries — replaced the old month-high dip / one-day-fall rules on 2026-12-01)
+BELOW_AVG_PCT = float(os.getenv("BELOW_AVG_PCT", "3.0"))
+AVG_DAYS = int(os.getenv("AVG_DAYS", "30"))
 DEADLINE_DAY = int(os.getenv("DEADLINE_DAY", "28"))
 CHECK_TIME = os.getenv("CHECK_TIME", "12:35")
 # Gold shop savings accounts (₹ each) — message shows grams of 22K each amount reserves today
@@ -278,6 +278,7 @@ def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20) -> dict[str, dic
             rates = parse_ibja_html(resp.text)
             if not rates["am"] and not rates["pm"]:
                 raise ValueError("IBJA page had no rate tables (layout changed?)")
+            rates["chart"] = parse_ibja_chart(resp.text)
             return rates
         except Exception as exc:
             last_err = exc
@@ -285,6 +286,43 @@ def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20) -> dict[str, dic
             if attempt < retries:
                 time.sleep(retry_gap_sec)
     raise RuntimeError(f"Could not fetch IBJA gold rates: {last_err}")
+
+
+def parse_ibja_chart(page: str) -> dict[date, float]:
+    """IBJA's gold chart data (~80 trading days of daily 916 rates) as {date: 22K ₹/g}."""
+    import html as _html
+    import json as _json
+    import re as _re
+    m = _re.search(r'id="HdnGold"\s+value="([^"]*)"', page)
+    if not m:
+        return {}
+    try:
+        chart = _json.loads(_html.unescape(m.group(1)))
+        out = {}
+        for lbl, v in zip(chart["labels"], chart["purity916"]):
+            p = float(v) / 10.0
+            if is_valid_22k_price(p):
+                out[datetime.strptime(lbl, "%d/%m/%Y").date()] = round(p, 2)
+        return out
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def avg_22k_30d(rates: dict, today: date, days: int = AVG_DAYS, min_points: int = 10) -> float | None:
+    """
+    Average 22K ₹/g over the `days` calendar days before today (today excluded), from IBJA's
+    daily history — it spans month boundaries, unlike the old month-high rule. Uses the chart
+    series, falling back to the PM / AM tables. None if there is too little history.
+    """
+    series: dict[date, float] = {}
+    for key in ("am", "pm"):
+        series.update({d: v[1] for d, v in rates.get(key, {}).items()})
+    series.update(rates.get("chart", {}))
+    start = today - timedelta(days=days)
+    vals = [v for d, v in series.items() if start <= d < today]
+    if len(vals) < min_points:
+        return None
+    return round(sum(vals) / len(vals), 2)
 
 
 def ibja_today(rates: dict, today: date) -> tuple[float, float, tuple[date, float] | None] | None:
@@ -391,13 +429,14 @@ def save_state(state: dict, filepath: Path = _STATE_FILE) -> None:
 # ---------------------------------------------------------------------------
 # Two-buy monthly plan (fixed ₹11,000 + ₹11,000 every month)
 # ---------------------------------------------------------------------------
+#   avg = 22K average over the last 30 calendar days (IBJA history, today excluded, crosses months)
 #   Buy 1 window: 1st .. BUY1_DEADLINE (15th)
-#       buy early if 22K <= month_high * (1 - DIP%)  or  22K <= yesterday * (1 - FALL%)
+#       buy early if 22K <= avg * (1 - BELOW_AVG%)
 #       otherwise buy on the deadline
 #   Buy 2 window: day after BUY1_DEADLINE (16th) .. BUY2_DEADLINE (28th)
-#       buy early if 22K <= buy1_price * (1 - BUY2_BELOW_BUY1%)
-#                 or (dip/one-day-fall rule) and 22K <= buy1_price
+#       buy early if 22K <= buy1_price * (1 - BUY2_BELOW_BUY1%)  or  22K <= avg * (1 - BELOW_AVG%)
 #       otherwise buy on the deadline
+#   No average available (history missing) -> only the Buy-1-price rule and deadlines apply.
 #   Deadlines that fall on a weekend move back to Friday (IBJA publishes Mon-Fri).
 #   At most one buy per day. A buy missed by month end is flagged on the 1st of next month.
 
@@ -415,13 +454,13 @@ def _fmt_day(d: date, day: int) -> str:
 
 
 def format_start_of_month_msg(month_year: str, price: float, amounts: list[int], d1: int, d2: int,
-                              now: date, dip_pct: float, fall_pct: float, below_pct: float) -> str:
+                              now: date, avg_pct: float, below_pct: float, avg_days: int = AVG_DAYS) -> str:
     return (
         f"🟡 Gold plan for {month_year}: 2 buys of ₹{amounts[0]:,} + ₹{amounts[1]:,}. 22K today ₹{round(price):,}/g.\n"
-        f"• Buy 1 (1st–{_ordinal(d1)}): on the first day 22K is {dip_pct}% below the month's high or falls "
-        f"{fall_pct}% in a day — otherwise on {_fmt_day(now, d1)}.\n"
-        f"• Buy 2 ({_ordinal(d1 + 1)}–{_ordinal(d2)}): on the first day 22K is {below_pct}% below your Buy 1 price "
-        f"(or a dip below it) — otherwise on {_fmt_day(now, d2)}."
+        f"• Buy 1 (1st–{_ordinal(d1)}): on the first day 22K is {avg_pct}% below its {avg_days}-day average "
+        f"— otherwise on {_fmt_day(now, d1)}.\n"
+        f"• Buy 2 ({_ordinal(d1 + 1)}–{_ordinal(d2)}): on the first day 22K is {avg_pct}% below its {avg_days}-day "
+        f"average or {below_pct}% below your Buy 1 price — otherwise on {_fmt_day(now, d2)}."
     )
 
 
@@ -448,8 +487,8 @@ def process_gold_price(
     current_date: date | None = None,
     state: dict | None = None,
     monthly_amount: int = MONTHLY_AMOUNT,          # kept for compatibility (sum of the two buys)
-    dip_percent: float = DIP_PERCENT,
-    one_day_fall_percent: float = ONE_DAY_FALL_PERCENT,
+    avg_30d: float | None = None,                  # 22K average of the last AVG_DAYS days (today excluded)
+    below_avg_pct: float = BELOW_AVG_PCT,
     deadline_day: int | None = None,               # legacy alias for the Buy 2 deadline
     price_24k: float | None = None,
     rate_date: date | None = None,
@@ -529,17 +568,18 @@ def process_gold_price(
     # --- 2. Start of month ----------------------------------------------------
     if "start_of_month" not in alerts_sent and (day == 1 or rolled_over):
         messages.append(format_start_of_month_msg(month_display, today_price, amounts, d1, d2, now,
-                                                  dip_percent, one_day_fall_percent, below_pct))
+                                                  below_avg_pct, below_pct))
         alerts_sent.add("start_of_month")
 
     # --- 3. Buy rules -----------------------------------------------------------
-    dip_level = month_high * (1.0 - dip_percent / 100.0)
-    is_dip = _lte(today_price, dip_level)
-    is_fall, fall_pct = False, 0.0
-    if yesterday_price is not None:
-        is_fall = _lte(today_price, yesterday_price * (1.0 - one_day_fall_percent / 100.0))
-        fall_pct = (yesterday_price - today_price) / yesterday_price * 100.0
-    drop_from_high = (month_high - today_price) / month_high * 100.0
+    avg = float(avg_30d) if avg_30d is not None and is_valid_22k_price(avg_30d) else None
+    avg_level = avg * (1.0 - below_avg_pct / 100.0) if avg else None
+    is_below_avg = avg_level is not None and _lte(today_price, avg_level)
+    under_avg = (avg - today_price) / avg * 100.0 if avg else 0.0
+    avg_reason = (f"22K ₹{round(today_price):,}/g is {under_avg:.1f}% below its {AVG_DAYS}-day average "
+                  f"₹{round(avg):,}/g." if avg else "")
+    if avg is not None:
+        st["avg_30d"] = round(avg, 2)
 
     def _buy(n: int, reason_short: str, reason_long: str, deadline: bool) -> None:
         amt = amounts[n - 1]
@@ -556,12 +596,8 @@ def process_gold_price(
     if st.get("last_buy_date") != today_str and len(buys) < len(amounts):
         n = len(buys) + 1
         if n == 1:
-            if is_dip:
-                _buy(1, "dip", f"22K ₹{round(today_price):,}/g is {drop_from_high:.1f}% below this month's high "
-                                f"₹{round(month_high):,}/g.", False)
-            elif is_fall:
-                _buy(1, "1-day fall", f"22K fell {fall_pct:.1f}% in one day (₹{round(yesterday_price):,} → "
-                                      f"₹{round(today_price):,}/g).", False)
+            if is_below_avg:
+                _buy(1, "below 30-day avg", avg_reason, False)
             elif day >= d1:
                 _buy(1, "deadline", f"No dip in the 1st–{_ordinal(d1)} window; today is the Buy 1 deadline.", True)
         elif day > d1_raw:
@@ -571,11 +607,8 @@ def process_gold_price(
             if _lte(today_price, below_level):
                 _buy(2, "below Buy 1", f"22K ₹{round(today_price):,}/g is {under_b1:.1f}% below your Buy 1 price "
                                        f"₹{round(b1):,}/g.", False)
-            elif (is_dip or is_fall) and _lte(today_price, b1):
-                why = (f"{drop_from_high:.1f}% below this month's high" if is_dip
-                       else f"a {fall_pct:.1f}% one-day fall")
-                _buy(2, "dip", f"22K ₹{round(today_price):,}/g — {why}, and not above your Buy 1 price "
-                               f"₹{round(b1):,}/g.", False)
+            elif is_below_avg:
+                _buy(2, "below 30-day avg", avg_reason, False)
             elif day >= d2:
                 _buy(2, "deadline", f"No cheaper day in the {_ordinal(d1_raw + 1)}–{_ordinal(d2)} window; "
                                     f"today is the Buy 2 deadline.", True)
@@ -588,16 +621,17 @@ def process_gold_price(
             change_str = f"{'▲' if chg >= 0 else '▼'}{abs(chg):.1f}% vs yesterday"
         else:
             change_str = "first check this month"
+        avg_rule = (f"22K ≤ ₹{round(avg_level):,}/g ({below_avg_pct}% below {AVG_DAYS}-day avg ₹{round(avg):,})"
+                    if avg_level else f"{AVG_DAYS}-day average unavailable")
         if not buys:
-            plan = (f"Buy 1 of 2 (₹{amounts[0]:,}): waiting — buys if 22K ≤ ₹{round(dip_level):,}/g "
-                    f"({dip_percent}% below high) or ≤ ₹{round(today_price * (1 - one_day_fall_percent / 100)):,}/g "
-                    f"tomorrow ({one_day_fall_percent}% one-day fall); otherwise on {_fmt_day(now, d1)}.")
+            plan = (f"Buy 1 of 2 (₹{amounts[0]:,}): waiting — buys if {avg_rule}; "
+                    f"otherwise on {_fmt_day(now, d1)}.")
         elif len(buys) < len(amounts):
             b1 = float(buys[0]["price"])
             start = f"from {_fmt_day(now, d1_raw + 1)}" if day <= d1_raw else "now"
             plan = (f"Buy 1 done ₹{round(b1):,}/g on {buys[0]['date'][8:10]}/{buys[0]['date'][5:7]}. "
                     f"Buy 2 of 2 (₹{amounts[1]:,}) {start}: buys if 22K ≤ ₹{round(b1 * (1 - below_pct / 100)):,}/g "
-                    f"({below_pct}% below Buy 1); otherwise on {_fmt_day(now, d2)}.")
+                    f"({below_pct}% below Buy 1) or {avg_rule}; otherwise on {_fmt_day(now, d2)}.")
         else:
             plan = ("Both buys done this month ✅ (" +
                     " · ".join(f"₹{round(b['price']):,} on {b['date'][8:10]}/{b['date'][5:7]}" for b in buys) +
@@ -626,7 +660,7 @@ def process_gold_price(
 # ---------------------------------------------------------------------------
 
 def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
-                    current_date: date | None = None) -> bool:
+                    current_date: date | None = None, simulated_avg: float | None = None) -> bool:
     """
     Run one single daily check. Returns True on success.
 
@@ -639,6 +673,7 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
 
     p24k: float | None = None
     rate_date: date | None = None
+    avg30: float | None = simulated_avg
     if simulated_price is not None:
         p22k = simulated_price
         logger.info("Using SIMULATED 22K gold price: ₹%.2f/g", p22k)
@@ -658,13 +693,17 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
             return True
         p24k, p22k, prev = found
         rate_date = today
+        avg30 = avg_22k_30d(rates, today)
+        if avg30 is None:
+            logger.warning("Not enough IBJA history for a %d-day average — only deadline / Buy-1 rules apply.", AVG_DAYS)
         if prev and st.get("last_check_date") != today.isoformat():
             # "Yesterday" = previous IBJA publishing day's official rate (not our sampling time)
             st["last_price"], st["last_check_date"] = prev[1], prev[0].isoformat()
-        logger.info("IBJA %s AM: 24K ₹%.2f/g | 22K ₹%.2f/g | prev %s", today, p24k, p22k, prev)
+        logger.info("IBJA %s AM: 24K ₹%.2f/g | 22K ₹%.2f/g | prev %s | %d-day avg %s",
+                    today, p24k, p22k, prev, AVG_DAYS, avg30)
 
     updated_state, messages = process_gold_price(today_price=p22k, state=st, current_date=current_date,
-                                                  price_24k=p24k, rate_date=rate_date)
+                                                  price_24k=p24k, rate_date=rate_date, avg_30d=avg30)
 
     print("\n" + "=" * 60)
     print("  GOLD 22K DAILY EVALUATION RESULT")
@@ -741,12 +780,12 @@ def simulate_dip() -> None:
         st["buys"] = []
         st["alerts_sent"] = ["start_of_month"]
 
-    # Simulate a price 2.0% below high (exceeds 1.5% threshold)
-    fake_dip_price = round(month_high * 0.98, 2)
-    print(f"Simulating dip: Month High = ₹{round(month_high):,}/g -> Today = ₹{round(fake_dip_price):,}/g (-2.0%)")
+    # Simulate a price 4.0% below a 30-day average (exceeds the 3% threshold)
+    fake_dip_price = round(month_high * 0.96, 2)
+    print(f"Simulating dip: {AVG_DAYS}-day avg = ₹{round(month_high):,}/g -> Today = ₹{round(fake_dip_price):,}/g (-4.0%)")
 
     # Run check logic with simulated price
-    updated_state, messages = process_gold_price(today_price=fake_dip_price, state=st)
+    updated_state, messages = process_gold_price(today_price=fake_dip_price, state=st, avg_30d=month_high)
 
     print("\n" + "=" * 60)
     print("  GOLD 22K SIMULATED DIP EVALUATION RESULT")

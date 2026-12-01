@@ -41,6 +41,15 @@ class TestIbja:
         assert (p24, p22) == (12400.6, 11358.9)
         assert prev[0] == date(2026, 11, 30)
 
+    def test_30_day_average_from_chart_spans_months(self):
+        page = (Path(__file__).parent / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
+        r = ga.parse_ibja_html(page)
+        r["chart"] = ga.parse_ibja_chart(page)
+        assert r["chart"][date(2026, 11, 25)] == 11087.1
+        avg = ga.avg_22k_30d(r, date(2026, 12, 1))            # 1-30 Nov, today excluded
+        assert 12000 < avg < 12600
+        assert ga.avg_22k_30d({"am": {}, "pm": {}}, date(2026, 12, 1)) is None
+
     def test_today_box_ignored_when_chart_disagrees(self):
         page = (Path(__file__).parent / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
         page = page.replace('id="lblGold999_AM">124006', 'id="lblGold999_AM">999999') \
@@ -63,7 +72,7 @@ class TestPriceBlock:
               "alerts_sent": ["start_of_month"], "last_price": 11900.0, "last_check_date": "2026-11-09"}
         _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 10), state=st,
                                         price_24k=12770.0, rate_date=date(2026, 11, 10),
-                                        shop_accounts=[11000, 11000])
+                                        shop_accounts=[11000, 11000], avg_30d=12200.0)
         assert msgs[0].startswith("🟢 GOLD BUY 1 of 2") and "🏪 Shop (22K): ₹11,000 → 0.940 g" in msgs[0]
         old = dict(st, month="2026-10")
         _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 2), state=old, shop_accounts=[11000])

@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "GE"))
 import gold_alert as ga  # noqa: E402
 
 # December 2026: 15th = Tuesday, 28th = Monday (no weekend shifts)
-KW = dict(dip_percent=1.5, one_day_fall_percent=1.0, buy_amounts=[11000, 11000],
+KW = dict(below_avg_pct=3.0, buy_amounts=[11000, 11000],
           buy1_deadline=15, buy2_deadline=28, buy2_below_buy1_pct=1.0)
 
 
@@ -45,18 +45,34 @@ def _no_network(monkeypatch):
 
 # ---------------------------------------------------------------- Buy 1
 class TestBuy1:
-    def test_dip_exact_boundary_triggers(self):
-        st, msgs = run(12805.0, date(2026, 12, 4), base_state(last_price=12900.0))  # 13000 * 0.985
-        assert buys_in(msgs, 1) and "1.5% below this month's high" in buys_in(msgs, 1)[0]
-        assert st["buys"][0]["price"] == 12805.0
+    def test_below_30d_avg_exact_boundary_triggers(self):
+        st, msgs = run(12610.0, date(2026, 12, 4), base_state(), avg_30d=13000.0)   # 13000 * 0.97
+        assert buys_in(msgs, 1) and "3.0% below its 30-day average ₹13,000/g" in buys_in(msgs, 1)[0]
+        assert st["buys"][0]["price"] == 12610.0 and st["buys"][0]["reason"] == "below 30-day avg"
 
-    def test_dip_just_above_boundary_no_buy(self):
-        _, msgs = run(12805.01, date(2026, 12, 4), base_state(last_price=12900.0))
+    def test_just_above_avg_boundary_no_buy(self):
+        _, msgs = run(12610.01, date(2026, 12, 4), base_state(), avg_30d=13000.0)
         assert not buys_in(msgs, 1) and "NO BUY TODAY" in msgs[0]
+        assert "≤ ₹12,610/g (3.0% below 30-day avg ₹13,000)" in msgs[0]
 
-    def test_one_day_fall_exact_1pct(self):
-        _, msgs = run(12870.0, date(2026, 12, 4), base_state(last_price=13000.0, month_high=13050.0))
-        assert buys_in(msgs, 1) and "fell 1.0% in one day" in buys_in(msgs, 1)[0]
+    def test_first_of_month_buys_when_cheap_vs_last_30_days(self):
+        # 2026-12-01 real case: 22K 11,358.9 vs 30-day avg ~12,280 -> buy (old month-high rule could not)
+        st, msgs = run(11358.9, date(2026, 12, 1), {}, avg_30d=12280.0)
+        assert buys_in(msgs, 1) and "7.5% below its 30-day average" in buys_in(msgs, 1)[0]
+
+    def test_user_example_rebound_above_avg_no_buy(self):
+        # 20,000 -> 22,000 -> 21,000: old rule bought at 21,000 (4.5% below month high / 1-day fall)
+        st = base_state(month_high=22000.0, last_price=22000.0)
+        _, msgs = run(21000.0, date(2026, 12, 4), st, avg_30d=20800.0)
+        assert not buys_in(msgs, 1)
+
+    def test_one_day_fall_alone_no_longer_buys(self):
+        _, msgs = run(12870.0, date(2026, 12, 4), base_state(last_price=13000.0), avg_30d=12900.0)
+        assert not buys_in(msgs, 1)
+
+    def test_no_average_only_deadline(self):
+        _, msgs = run(10000.0, date(2026, 12, 4), base_state())
+        assert not buys_in(msgs, 1) and "30-day average unavailable" in msgs[0]
 
     def test_deadline_15th_buys_whatever_price(self):
         st, msgs = run(13100.0, date(2026, 12, 15), base_state(last_check_date="2026-12-14", last_price=13090.0))
@@ -75,7 +91,8 @@ class TestBuy1:
         assert ga._buy_deadline(date(2027, 2, 2), 28) == 26       # Feb 28 2027 is Sunday
 
     def test_message_has_price_block_and_amount(self):
-        _, msgs = run(12805.0, date(2026, 12, 4), base_state(), price_24k=13980.0, rate_date=date(2026, 12, 4))
+        _, msgs = run(12805.0, date(2026, 12, 4), base_state(), price_24k=13980.0, rate_date=date(2026, 12, 4),
+                      avg_30d=13300.0)
         m = buys_in(msgs, 1)[0]
         assert "— ₹11,000" in m and "GOLDBEES before 3:30 PM" in m
         assert "22K ₹12,805/g | 24K ₹13,980/g" in m and "₹11,000 → 0.859 g" in m
@@ -93,16 +110,15 @@ class TestBuy2:
         assert b and "1.0% below your Buy 1 price ₹12,800/g" in b[0]
         assert len(st["buys"]) == 2
 
-    def test_dip_above_buy1_does_not_trigger(self):
-        # 1.5% below month high but ABOVE Buy 1 price -> wait
-        st = one_buy(price=12700.0, month_high=13200.0, last_check_date="2026-12-17", last_price=12990.0)
-        _, msgs = run(12950.0, date(2026, 12, 18), st)
+    def test_above_buy1_and_near_avg_does_not_trigger(self):
+        st = one_buy(price=12700.0, last_check_date="2026-12-17", last_price=12990.0)
+        _, msgs = run(12950.0, date(2026, 12, 18), st, avg_30d=13100.0)        # only 1.1% below avg
         assert not buys_in(msgs, 2)
 
-    def test_one_day_fall_at_or_below_buy1_triggers(self):
-        st = one_buy(price=12800.0, month_high=12950.0, last_check_date="2026-12-17", last_price=12930.0)
-        _, msgs = run(12790.0, date(2026, 12, 18), st)          # -1.08% in a day, below Buy 1
-        assert buys_in(msgs, 2) and "one-day fall" in buys_in(msgs, 2)[0]
+    def test_three_pct_below_avg_triggers_buy2(self):
+        st = one_buy(price=12500.0, last_check_date="2026-12-17", last_price=12700.0)
+        _, msgs = run(12600.0, date(2026, 12, 18), st, avg_30d=13000.0)        # 3.1% below avg
+        assert buys_in(msgs, 2) and "below its 30-day average" in buys_in(msgs, 2)[0]
 
     def test_deadline_28th(self):
         st, msgs = run(13300.0, date(2026, 12, 28), one_buy(last_check_date="2026-12-24", last_price=13290.0))
@@ -139,7 +155,7 @@ class TestSameDayRerun:
 
     def test_buy_not_duplicated_on_rerun(self):
         d = date(2026, 12, 4)
-        st1, m1 = run(12700.0, d, base_state())
+        st1, m1 = run(12700.0, d, base_state(), avg_30d=13200.0)
         assert len(buys_in(m1, 1)) == 1
         _, m2 = run(12600.0, d, st1)
         assert not buys_in(m2, 1) and not buys_in(m2, 2)
@@ -228,14 +244,14 @@ class TestDelivery:
         monkeypatch.setattr(ga, "load_state", lambda: base_state())
         monkeypatch.setattr(ga, "save_state", lambda s: f.write_text(json.dumps(s)))
         ga.send_telegram.return_value = False
-        ok = ga.run_daily_check(simulated_price=12700.0, current_date=date(2026, 12, 4))
+        ok = ga.run_daily_check(simulated_price=12700.0, current_date=date(2026, 12, 4), simulated_avg=13200.0)
         assert ok is False and not f.exists()
 
     def test_state_saved_when_delivered(self, monkeypatch, tmp_path):
         f = tmp_path / "s.json"
         monkeypatch.setattr(ga, "load_state", lambda: base_state())
         monkeypatch.setattr(ga, "save_state", lambda s: f.write_text(json.dumps(s)))
-        ok = ga.run_daily_check(simulated_price=12700.0, current_date=date(2026, 12, 4))
+        ok = ga.run_daily_check(simulated_price=12700.0, current_date=date(2026, 12, 4), simulated_avg=13200.0)
         assert ok is True and json.loads(f.read_text())["buys"][0]["price"] == 12700.0
 
 
