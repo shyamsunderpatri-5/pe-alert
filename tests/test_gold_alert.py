@@ -100,9 +100,15 @@ class TestBuy1:
 
 # ---------------------------------------------------------------- Buy 2
 class TestBuy2:
-    def test_not_before_16th_even_if_cheaper(self):
-        _, msgs = run(12500.0, date(2026, 12, 10), one_buy(last_check_date="2026-12-09", last_price=12600.0))
-        assert not buys_in(msgs, 2)
+    def test_buy2_any_day_after_buy1_no_wait_for_16th(self):
+        st, msgs = run(12672.0, date(2026, 12, 5), one_buy(last_check_date="2026-12-04", last_price=12700.0))
+        assert buys_in(msgs, 2) and len(st["buys"]) == 2          # 12800 * 0.99, day after Buy 1
+
+    def test_buy2_avg_rule_never_above_buy1(self):
+        # falling market: 30-day avg lags high, 11,700 is 3%+ below it but above Buy 1 11,475 -> wait
+        st = one_buy(price=11475.0, d="2026-12-01", last_check_date="2026-12-15", last_price=11650.0)
+        _, msgs = run(11700.0, date(2026, 12, 16), st, avg_30d=12100.0)
+        assert not buys_in(msgs, 2) and "buys if 22K ≤ ₹11,475/g" in msgs[0]
 
     def test_one_pct_below_buy1_triggers(self):
         st, msgs = run(12672.0, date(2026, 12, 16), one_buy(last_check_date="2026-12-15", last_price=12700.0))
@@ -116,8 +122,8 @@ class TestBuy2:
         assert not buys_in(msgs, 2)
 
     def test_three_pct_below_avg_triggers_buy2(self):
-        st = one_buy(price=12500.0, last_check_date="2026-12-17", last_price=12700.0)
-        _, msgs = run(12600.0, date(2026, 12, 18), st, avg_30d=13000.0)        # 3.1% below avg
+        st = one_buy(price=12650.0, last_check_date="2026-12-17", last_price=12700.0)
+        _, msgs = run(12600.0, date(2026, 12, 18), st, avg_30d=13000.0)        # 3.1% below avg, <= Buy 1
         assert buys_in(msgs, 2) and "below its 30-day average" in buys_in(msgs, 2)[0]
 
     def test_deadline_28th(self):

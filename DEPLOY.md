@@ -39,7 +39,8 @@ ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP> 'bash ~/app/deploy/update.sh --force'  
   `BUY2_BELOW_BUY1_PCT` (1.0), `BELOW_AVG_PCT` (3.0), `AVG_DAYS` (30).
   The 30-day average comes from IBJA's daily history (~80 days on ibjarates.com), so it crosses months.
   Buy 1 (1st–15th): first day 22K is 3% below its 30-day average, else on the 15th.
-  Buy 2 (16th–28th): first day 22K is 3% below its 30-day average or 1% below Buy 1, else on the 28th.
+  Buy 2 (any day after Buy 1, by the 28th): first day 22K is 1% below Buy 1, or 3% below its 30-day
+  average and not above Buy 1, else on the 28th.
   Weekend deadlines move back to Friday; a buy missed by month end is flagged on the 1st.
 - PE (`config.yaml`): buy alerts give a % of your remaining PE money (ladder in `src/pool.py`), lump sum in Parag Parikh Flexi Cap Fund – Direct Growth.
 

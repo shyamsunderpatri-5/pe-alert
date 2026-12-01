@@ -7,8 +7,8 @@ an optimal buying opportunity occurs.
 Price: IBJA AM rate, 916 (22K) and 999 (24K), ₹ per gram.
 Two buys per month (₹11,000 + ₹11,000):
 1. Buy 1 (1st-15th): 22K <= 30-day average * (1 - BELOW_AVG_PCT/100) (default 3%); else on the 15th.
-2. Buy 2 (16th-28th): same 30-day-average rule, or 22K <= Buy 1 * (1 - BUY2_BELOW_BUY1_PCT/100);
-   else on the 28th.
+2. Buy 2 (any day after Buy 1, by the 28th): 22K <= Buy 1 * (1 - BUY2_BELOW_BUY1_PCT/100),
+   or the 30-day-average rule while 22K <= Buy 1; else on the 28th.
 The 30-day average comes from IBJA's daily history, so it carries across months.
 """
 
@@ -433,8 +433,9 @@ def save_state(state: dict, filepath: Path = _STATE_FILE) -> None:
 #   Buy 1 window: 1st .. BUY1_DEADLINE (15th)
 #       buy early if 22K <= avg * (1 - BELOW_AVG%)
 #       otherwise buy on the deadline
-#   Buy 2 window: day after BUY1_DEADLINE (16th) .. BUY2_DEADLINE (28th)
-#       buy early if 22K <= buy1_price * (1 - BUY2_BELOW_BUY1%)  or  22K <= avg * (1 - BELOW_AVG%)
+#   Buy 2 window: the day after Buy 1 .. BUY2_DEADLINE (28th)   (no wait for the 16th)
+#       buy early if 22K <= buy1_price * (1 - BUY2_BELOW_BUY1%)
+#                 or (22K <= avg * (1 - BELOW_AVG%) and 22K <= buy1_price)   (never above Buy 1)
 #       otherwise buy on the deadline
 #   No average available (history missing) -> only the Buy-1-price rule and deadlines apply.
 #   Deadlines that fall on a weekend move back to Friday (IBJA publishes Mon-Fri).
@@ -459,8 +460,9 @@ def format_start_of_month_msg(month_year: str, price: float, amounts: list[int],
         f"🟡 Gold plan for {month_year}: 2 buys of ₹{amounts[0]:,} + ₹{amounts[1]:,}. 22K today ₹{round(price):,}/g.\n"
         f"• Buy 1 (1st–{_ordinal(d1)}): on the first day 22K is {avg_pct}% below its {avg_days}-day average "
         f"— otherwise on {_fmt_day(now, d1)}.\n"
-        f"• Buy 2 ({_ordinal(d1 + 1)}–{_ordinal(d2)}): on the first day 22K is {avg_pct}% below its {avg_days}-day "
-        f"average or {below_pct}% below your Buy 1 price — otherwise on {_fmt_day(now, d2)}."
+        f"• Buy 2 (any day after Buy 1, by the {_ordinal(d2)}): on the first day 22K is {below_pct}% below your "
+        f"Buy 1 price, or {avg_pct}% below its {avg_days}-day average and not above Buy 1 — "
+        f"otherwise on {_fmt_day(now, d2)}."
     )
 
 
@@ -600,17 +602,17 @@ def process_gold_price(
                 _buy(1, "below 30-day avg", avg_reason, False)
             elif day >= d1:
                 _buy(1, "deadline", f"No dip in the 1st–{_ordinal(d1)} window; today is the Buy 1 deadline.", True)
-        elif day > d1_raw:
+        else:                                         # Buy 2: any day after Buy 1 (same-day guarded above)
             b1 = float(buys[0]["price"])
             below_level = b1 * (1.0 - below_pct / 100.0)
             under_b1 = (b1 - today_price) / b1 * 100.0
             if _lte(today_price, below_level):
                 _buy(2, "below Buy 1", f"22K ₹{round(today_price):,}/g is {under_b1:.1f}% below your Buy 1 price "
                                        f"₹{round(b1):,}/g.", False)
-            elif is_below_avg:
-                _buy(2, "below 30-day avg", avg_reason, False)
+            elif is_below_avg and _lte(today_price, b1):
+                _buy(2, "below 30-day avg", avg_reason + f" Not above your Buy 1 price ₹{round(b1):,}/g.", False)
             elif day >= d2:
-                _buy(2, "deadline", f"No cheaper day in the {_ordinal(d1_raw + 1)}–{_ordinal(d2)} window; "
+                _buy(2, "deadline", f"No cheaper day since Buy 1 (by the {_ordinal(d2)}); "
                                     f"today is the Buy 2 deadline.", True)
     st["buys"] = buys
 
@@ -628,10 +630,14 @@ def process_gold_price(
                     f"otherwise on {_fmt_day(now, d1)}.")
         elif len(buys) < len(amounts):
             b1 = float(buys[0]["price"])
-            start = f"from {_fmt_day(now, d1_raw + 1)}" if day <= d1_raw else "now"
+            lvl = b1 * (1 - below_pct / 100)
+            why = f"{below_pct}% below Buy 1"
+            if avg_level and min(avg_level, b1) > lvl:
+                lvl, why = min(avg_level, b1), (f"{below_avg_pct}% below {AVG_DAYS}-day avg ₹{round(avg):,}, "
+                                                 f"not above Buy 1")
             plan = (f"Buy 1 done ₹{round(b1):,}/g on {buys[0]['date'][8:10]}/{buys[0]['date'][5:7]}. "
-                    f"Buy 2 of 2 (₹{amounts[1]:,}) {start}: buys if 22K ≤ ₹{round(b1 * (1 - below_pct / 100)):,}/g "
-                    f"({below_pct}% below Buy 1) or {avg_rule}; otherwise on {_fmt_day(now, d2)}.")
+                    f"Buy 2 of 2 (₹{amounts[1]:,}) — watching every day: buys if 22K ≤ ₹{round(lvl):,}/g "
+                    f"({why}); otherwise on {_fmt_day(now, d2)}.")
         else:
             plan = ("Both buys done this month ✅ (" +
                     " · ".join(f"₹{round(b['price']):,} on {b['date'][8:10]}/{b['date'][5:7]}" for b in buys) +
