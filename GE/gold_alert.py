@@ -195,7 +195,7 @@ def calculate_22k_inr_per_gram(usd_oz: float, usd_inr: float) -> tuple[float, fl
     return round(price_24k, 2), round(price_22k, 2)
 
 
-def parse_ibja_html(page: str) -> dict[str, dict[date, tuple[float, float]]]:
+def parse_ibja_html(page: str, today: date | None = None) -> dict[str, dict[date, tuple[float, float]]]:
     """
     Parse IBJA's AM and PM rate tables (₹ per 10 g) into
     {"am": {date: (24K_per_g, 22K_per_g)}, "pm": {...}}  (999 = 24K, 916 = 22K).
@@ -228,11 +228,12 @@ def parse_ibja_html(page: str) -> dict[str, dict[date, tuple[float, float]]]:
                 continue
             if is_valid_22k_price(p916) and p999 > p916:
                 out[sess][d] = (round(p999, 2), round(p916, 2))
-    _add_today_box(page, out)
+    _add_today_box(page, out, today)
     return out
 
 
-def _add_today_box(page: str, out: dict[str, dict[date, tuple[float, float]]]) -> None:
+def _add_today_box(page: str, out: dict[str, dict[date, tuple[float, float]]],
+                   today: date | None = None) -> None:
     """
     IBJA's AM/PM history tables sometimes lag a day behind (seen 2026-12-01) while the
     "today" box (lblGold999_AM etc.) already has the new rate. The box carries no date, so
@@ -257,7 +258,13 @@ def _add_today_box(page: str, out: dict[str, dict[date, tuple[float, float]]]) -
     except (ValueError, KeyError, IndexError, TypeError):
         return
     box = {s: (span(f"lblGold999_{s.upper()}"), span(f"lblGold916_{s.upper()}")) for s in ("am", "pm")}
-    if chart_999 not in (box["am"][0], box["pm"][0]):
+    matches_chart = chart_999 in (box["am"][0], box["pm"][0])
+    if today is not None and d < today and box["am"][0] and not matches_chart:
+        # Chart gets today's point only in the evening (after PM), but our cron runs at noon-2:35 PM
+        # (missed alerts on 1 and 2 Dec). IBJA resets the box each morning ("Rates will be uploaded
+        # soon"), so a filled box that differs from the chart's last day is today's rate.
+        d = today
+    elif not matches_chart:
         return
     for sess, (p999, p916) in box.items():
         if d in out[sess] or not p999 or not p916:
@@ -267,7 +274,8 @@ def _add_today_box(page: str, out: dict[str, dict[date, tuple[float, float]]]) -
             out[sess][d] = (round(p999, 2), round(p916, 2))
 
 
-def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20) -> dict[str, dict[date, tuple[float, float]]]:
+def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20,
+                     today: date | None = None) -> dict[str, dict[date, tuple[float, float]]]:
     """Download and parse IBJA benchmark rates (the rates Indian jewellers use)."""
     last_err: Exception | None = None
     for attempt in range(1, retries + 1):
@@ -275,7 +283,7 @@ def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20) -> dict[str, dic
             resp = requests.get(IBJA_URL, timeout=30, headers={
                 "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
             resp.raise_for_status()
-            rates = parse_ibja_html(resp.text)
+            rates = parse_ibja_html(resp.text, today)
             if not rates["am"] and not rates["pm"]:
                 raise ValueError("IBJA page had no rate tables (layout changed?)")
             rates["chart"] = parse_ibja_chart(resp.text)
@@ -691,7 +699,7 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
     else:
         today = current_date or today_ist()
         try:
-            rates = fetch_ibja_rates()
+            rates = fetch_ibja_rates(today=today)
         except Exception as exc:
             if st.get("fail_notified") != today.isoformat() and send_telegram(
                     f"⚠️ Gold rate check failed ({exc}). Will retry in 30 min."):

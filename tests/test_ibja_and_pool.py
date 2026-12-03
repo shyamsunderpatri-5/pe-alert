@@ -50,6 +50,32 @@ class TestIbja:
         assert 12000 < avg < 12600
         assert ga.avg_22k_30d({"am": {}, "pm": {}}, date(2026, 12, 1)) is None
 
+    @staticmethod
+    def _noon_page():
+        """1 Dec page as seen at 12:05 PM: chart still ends 30 Nov, box has AM only."""
+        import re
+        page = (Path(__file__).parent / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
+        page = page.replace(",&quot;01/12/2026&quot;]", "]").replace(",125271]", "]").replace(",114748]", "]")
+        page = re.sub(r'(id="lbl\w+_PM">)[\d,]+', r"\1", page)
+        return page
+
+    def test_noon_box_used_when_chart_not_yet_updated(self):
+        # Regression: alerts missed on 1 & 2 Dec because the chart only gets today's point in the evening.
+        page = self._noon_page()
+        assert ga.parse_ibja_chart(page) and max(ga.parse_ibja_chart(page)) == date(2026, 11, 30)
+        r = ga.parse_ibja_html(page, today=date(2026, 12, 1))
+        assert r["am"][date(2026, 12, 1)] == (12400.6, 11358.9)
+        assert date(2026, 12, 1) not in r["pm"]
+        assert ga.ibja_today(r, date(2026, 12, 1))[1] == 11358.9
+        assert date(2026, 12, 1) not in ga.parse_ibja_html(page)["am"]  # no date given -> not trusted
+
+    def test_stale_box_from_yesterday_ignored(self):
+        # Box still shows 1 Dec (AM+PM, chart ends 1 Dec) when we check on 2 Dec -> not today's rate.
+        page = (Path(__file__).parent / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
+        r = ga.parse_ibja_html(page, today=date(2026, 12, 2))
+        assert date(2026, 12, 2) not in r["am"]
+        assert r["am"][date(2026, 12, 1)] == (12400.6, 11358.9)
+
     def test_today_box_ignored_when_chart_disagrees(self):
         page = (Path(__file__).parent / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
         page = page.replace('id="lblGold999_AM">124006', 'id="lblGold999_AM">999999') \
