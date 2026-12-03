@@ -7,16 +7,22 @@ Telegram commands for the gold plan, so you can correct what the program thinks 
     /status         buys this month and what happens next
     /help           this list
 
-Polled every 2 minutes by cron (deploy/run.sh bot). Only messages from TELEGRAM_CHAT_ID are obeyed.
-Runs under the same lock as the gold check, so the two never edit the state file at once.
+    /gold           live gold rate + distance to your buy trigger (read-only)
+    /pe             live NIFTY 500 PE + buy zone (read-only)
+
+Started every minute by cron (deploy/run.sh bot) and long-polls ~55 s, so replies come in seconds.
+Only messages from TELEGRAM_CHAT_ID are obeyed. State edits take the same lock file as the gold check
+(GOLD_LOCK_FILE), so the two never edit the state file at once.
 """
 
+import contextlib
 from datetime import date, datetime
 import json
 import logging
 import os
 from pathlib import Path
 import re
+import time
 
 import requests
 
@@ -25,11 +31,149 @@ import gold_alert as ga
 logger = logging.getLogger("gold_bot")
 OFFSET_FILE = Path(os.getenv("BOT_OFFSET_FILE", str(ga._STATE_FILE.parent / "bot_offset.json")))
 
-HELP = ("Gold plan commands:\n"
+HELP = ("Commands:\n"
+        "/gold — live gold rate now + how far it is from your buy trigger\n"
+        "/pe — live NIFTY 500 PE now + buy zone\n"
         "/bought 11475 — I bought today at ₹11,475/g (also fixes today's alert price)\n"
         "/bought — I bought today at today's IBJA rate\n"
         "/skip — I did NOT buy on the last alert; keep watching\n"
         "/status — buys this month and what happens next")
+
+# Shown in Telegram's "/" menu (set once per deploy via setMyCommands)
+MENU = [("gold", "Gold rate right now"), ("pe", "NIFTY 500 PE right now"),
+        ("status", "Gold buys this month"), ("bought", "I bought gold today (optional price)"),
+        ("skip", "I did not buy on the last alert"), ("help", "All commands")]
+
+
+def _pct_vs(p: float, ref: float) -> str:
+    d = (p - ref) / ref * 100
+    return f"{abs(d):.1f}% {'below' if d < 0 else 'above'}"
+
+
+def quote_gold(today: date, st: dict, rates: dict | None = None, gr: dict | None = None) -> str:
+    """Read-only live gold snapshot (IBJA + Goodreturns) with the plan's trigger prices."""
+    lines: list[str] = []
+    if rates is None:
+        try:
+            rates = ga.fetch_ibja_rates(retries=1, today=today)
+        except Exception as exc:
+            rates = {}
+            lines.append(f"⚠️ IBJA not reachable ({exc}).")
+    if gr is None:
+        try:
+            gr = ga.fetch_goodreturns()
+        except Exception:
+            gr = {}
+
+    am, pm = rates.get("am", {}), rates.get("pm", {})
+    p22 = None
+    if today in am:
+        p24, p22 = am[today]
+        lines.append(f"💰 Gold now — IBJA AM {today:%d %b}: 22K ₹{round(p22):,}/g | 24K ₹{round(p24):,}/g")
+        if today in pm:
+            lines.append(f"   IBJA PM: 22K ₹{round(pm[today][1]):,}/g | 24K ₹{round(pm[today][0]):,}/g")
+    else:
+        known = {**rates.get("chart", {}), **{d: v[1] for d, v in am.items()}}
+        if known:
+            d = max(known)
+            lines.append(f"⏳ IBJA hasn't published today's rate yet (usually ~12 noon). "
+                         f"Latest IBJA ({d:%d %b}): 22K ₹{round(known[d]):,}/g")
+        ratio = ga.ibja_ratio(gr, rates) or st.get("gr_ratio")
+        if today in gr and ratio:
+            p22 = round(gr[today][1] / ratio, 2)
+            lines.append(f"💰 Estimate now (Goodreturns scaled to IBJA level): 22K ₹{round(p22):,}/g")
+    if today in gr:
+        lines.append(f"🏪 Jeweller rate (Goodreturns {today:%d %b}): 22K ₹{round(gr[today][1]):,}/g | "
+                     f"24K ₹{round(gr[today][0]):,}/g")
+    if p22 is None and not lines:
+        return "⚠️ Couldn't get a gold rate right now from IBJA or Goodreturns. Try again in a few minutes."
+
+    avg = ga.avg_22k_30d(rates, today) if rates else None
+    month = today.strftime("%Y-%m")
+    buys = st.get("buys", []) if st.get("month") == month else []
+    lines.append("")
+    if avg:
+        trig_avg = avg * (1 - ga.BELOW_AVG_PCT / 100)
+        lines.append(f"📊 {ga.AVG_DAYS}-day avg 22K: ₹{round(avg):,}/g"
+                     + (f" — now {_pct_vs(p22, avg)}" if p22 else ""))
+    else:
+        trig_avg = None
+    n = len(ga.BUY_AMOUNTS)
+    if len(buys) >= n:
+        paid = ", ".join("₹{:,}".format(round(b["price"])) for b in buys)
+        lines.append(f"✅ Both buys done this month ({paid}).")
+    elif not buys:
+        if trig_avg:
+            hit = p22 is not None and p22 <= trig_avg
+            lines.append(f"🎯 Buy 1 trigger: 22K ≤ ₹{round(trig_avg):,}/g ({ga.BELOW_AVG_PCT:g}% below avg)"
+                         + (" — ✅ MET now" if hit else ""))
+        lines.append(f"   Otherwise Buy 1 on the {ga._ordinal(ga.BUY1_DEADLINE)}.")
+    else:
+        b1 = float(buys[0]["price"])
+        trig = b1 * (1 - ga.BUY2_BELOW_BUY1_PCT / 100)
+        if trig_avg:
+            trig = max(trig, min(trig_avg, b1))
+        hit = p22 is not None and p22 <= trig
+        lines.append(f"🎯 Buy 2 trigger: 22K ≤ ₹{round(trig):,}/g (Buy 1 was ₹{round(b1):,})"
+                     + (" — ✅ MET now" if hit else ""))
+        lines.append(f"   Otherwise Buy 2 on the {ga._ordinal(ga.BUY2_DEADLINE)}.")
+    lines.append("ℹ️ Snapshot only — the 12:05 PM check sends the actual buy alert.")
+    return "\n".join(lines)
+
+
+def quote_pe() -> str:
+    """Read-only live PE snapshot, using the same data and rules as the 9:30 PM PE alert."""
+    import sys
+    src = Path(__file__).resolve().parent.parent / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    import yaml
+    from data_source import fetch_pe_history
+    from evaluator import evaluate
+    import pool as pe_pool
+
+    cfg = yaml.safe_load((src.parent / "config.yaml").read_text())
+    try:
+        df = fetch_pe_history(index_name=cfg["index_name"], years=cfg["baseline"]["window_years"],
+                              attempts=2, backoff_seconds=3)
+        r = evaluate(df, index_name=cfg["index_name"], window_years=cfg["baseline"]["window_years"],
+                     method=cfg["baseline"]["method"], margin_pct=cfg["trigger"]["margin_pct"])
+    except Exception as exc:
+        return f"⚠️ Couldn't get PE right now ({exc}). Try again in a few minutes."
+    margin = cfg["trigger"]["margin_pct"]
+    buy_pe = round(r.baseline_pe * (1 - margin / 100), 2)
+    direction = "below" if r.discount_pct >= 0 else "above"
+    lines = [f"📊 {r.index_name} PE (NSE close {r.as_of}): {r.current_pe}",
+             f"{cfg['baseline']['window_years']}Y median: {r.baseline_pe} — now {abs(r.discount_pct)}% {direction}",
+             f"Tier: {r.valuation_tier}"]
+    if r.triggered:
+        lines.append(f"🟢 In BUY zone — ladder says invest {pe_pool.invest_percent(r.discount_pct)}% "
+                     f"of your remaining PE money.")
+    else:
+        lines.append(f"❌ Not in buy zone. Buy zone starts at PE ≤ {buy_pe} ({margin:g}% below median).")
+    last = _load_pe_state()
+    if last.get("last_alert_pe"):
+        nxt = round(float(last["last_alert_pe"]) * (1 - float(cfg["cooldown"].get("deeper_dip_pct", 1.5)) / 100), 2)
+        lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')} "
+                     f"(next alert this month only if PE ≤ {nxt}).")
+    lines.append("ℹ️ NSE publishes PE after market close; during the day this is the last close.")
+    return "\n".join(lines)
+
+
+def _load_pe_state() -> dict:
+    p = os.getenv("PE_STATE_FILE")
+    try:
+        return json.loads(Path(p).read_text()) if p else {}
+    except Exception:
+        return {}
+
+
+def set_menu() -> None:
+    """Register the command list so it appears in Telegram's '/' menu."""
+    token = ga.TELEGRAM_BOT_TOKEN
+    if token:
+        requests.post(f"https://api.telegram.org/bot{token}/setMyCommands",
+                      json={"commands": [{"command": c, "description": d} for c, d in MENU]}, timeout=20)
 
 
 def _parse_price(arg: str) -> float | None:
@@ -119,32 +263,77 @@ def _save_offset(offset: int) -> None:
     os.replace(tmp, OFFSET_FILE)
 
 
-def poll() -> int:
-    """Read new Telegram messages once, apply commands, reply. Returns number handled."""
+def poll(listen_seconds: int = 0) -> int:
+    """
+    Read new Telegram messages, apply commands, reply. Returns number handled.
+    With listen_seconds > 0, keeps long-polling that long, so replies come within a second or two
+    (cron starts it every minute with ~55 s).
+    """
     token, chat = ga.TELEGRAM_BOT_TOKEN, str(ga.TELEGRAM_CHAT_ID)
     if not token or not chat:
         logger.error("Telegram credentials missing.")
         return 0
-    offset = _load_offset()
-    resp = requests.get(f"https://api.telegram.org/bot{token}/getUpdates",
-                        params={"offset": offset, "timeout": 0, "allowed_updates": '["message"]'}, timeout=30)
-    resp.raise_for_status()
+    end = time.monotonic() + listen_seconds
     handled = 0
-    for upd in resp.json().get("result", []):
-        _save_offset(int(upd["update_id"]) + 1)        # never process the same message twice
-        msg = upd.get("message") or {}
-        if str((msg.get("chat") or {}).get("id")) != chat:
-            logger.warning("Ignored message from another chat.")
-            continue
-        text = msg.get("text", "")
-        today = datetime.fromtimestamp(int(msg.get("date", 0)), ga.IST).date() if msg.get("date") else ga.today_ist()
-        st, reply = handle(text, ga.load_state(), today, len(ga.BUY_AMOUNTS))
-        ga.save_state(st)
-        ga.send_telegram(reply)
-        logger.info("Command %r handled.", text[:40])
-        handled += 1
-    return handled
+    while True:
+        wait = max(0, min(25, int(end - time.monotonic())))
+        resp = requests.get(f"https://api.telegram.org/bot{token}/getUpdates",
+                            params={"offset": _load_offset(), "timeout": wait, "allowed_updates": '["message"]'},
+                            timeout=wait + 15)
+        resp.raise_for_status()
+        for upd in resp.json().get("result", []):
+            _save_offset(int(upd["update_id"]) + 1)        # never process the same message twice
+            msg = upd.get("message") or {}
+            if str((msg.get("chat") or {}).get("id")) != chat:
+                logger.warning("Ignored message from another chat.")
+                continue
+            handled += _handle_message(msg)
+        if time.monotonic() >= end:
+            return handled
+
+
+@contextlib.contextmanager
+def _gold_lock():
+    """Same lock file as the gold check (deploy/run.sh), held only while the state file is edited."""
+    path = os.getenv("GOLD_LOCK_FILE")
+    if not path:
+        yield
+        return
+    import fcntl
+    with open(path, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _handle_message(msg: dict) -> int:
+    text = msg.get("text", "") or ""
+    today = datetime.fromtimestamp(int(msg.get("date", 0)), ga.IST).date() if msg.get("date") else ga.today_ist()
+    cmd = text.strip().split()[0].lower().split("@")[0] if text.strip() else ""
+    try:
+        if cmd in ("/gold", "gold"):
+            ga.send_telegram("⏳ Checking gold rate…")
+            reply = quote_gold(today, ga.load_state())
+        elif cmd in ("/pe", "pe"):
+            ga.send_telegram("⏳ Checking PE…")
+            reply = quote_pe()
+        else:
+            with _gold_lock():
+                st, reply = handle(text, ga.load_state(), today, len(ga.BUY_AMOUNTS))
+                ga.save_state(st)
+    except Exception as exc:
+        logger.exception("Command %r failed", text[:40])
+        reply = f"⚠️ Something went wrong with {cmd or 'that'}: {exc}"
+    ga.send_telegram(reply)
+    logger.info("Command %r handled.", text[:40])
+    return 1
 
 
 if __name__ == "__main__":
-    poll()
+    import sys
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-8s  %(message)s")
+    if "--set-menu" in sys.argv:
+        set_menu()
+    poll(int(os.getenv("BOT_LISTEN_SECONDS", "0")))

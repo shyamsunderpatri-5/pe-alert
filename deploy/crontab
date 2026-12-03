@@ -9,8 +9,8 @@ SHELL=/bin/bash
 # (Runs once per day; later runs the same day send nothing.)
 5,35 12-14 * * 1-5 "$HOME/app/deploy/run.sh" gold
 
-# Telegram commands (/bought, /skip, /status): check for your messages every 2 min
-*/2 * * * * "$HOME/app/deploy/run.sh" bot
+# Telegram commands (/gold, /pe, /bought, /skip, /status): listens all the time, replies in seconds
+* * * * * "$HOME/app/deploy/run.sh" bot
 
 # PE: 9:30 PM Mon-Fri, after NSE publishes the day's closing PE
 30 21 * * 1-5 "$HOME/app/deploy/run.sh" pe

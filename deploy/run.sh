@@ -6,7 +6,9 @@ export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset
 mkdir -p "$DATA/logs"
 case "$1" in
   gold) cd "$APP/GE"  && exec flock -w 120 /tmp/gold.lock "$PY" gold_alert.py --check-now >> "$DATA/logs/gold.log" 2>&1 ;;
-  bot)  cd "$APP/GE"  && exec flock -w 60  /tmp/gold.lock "$PY" bot_commands.py          >> "$DATA/logs/bot.log"  2>&1 ;;
+  # bot: one listener at a time (-n skips if the previous minute's is still answering); it takes
+  # /tmp/gold.lock itself, only while editing the gold state
+  bot)  cd "$APP/GE"  && GOLD_LOCK_FILE=/tmp/gold.lock BOT_LISTEN_SECONDS=50 exec flock -n /tmp/bot.lock "$PY" bot_commands.py >> "$DATA/logs/bot.log"  2>&1 ;;
   pe)   cd "$APP/src" && exec flock -n /tmp/pe.lock   "$PY" main.py                >> "$DATA/logs/pe.log"   2>&1 ;;
   *)    echo "usage: run.sh gold|pe|bot" >&2; exit 2 ;;
 esac

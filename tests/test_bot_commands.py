@@ -118,3 +118,75 @@ class TestPoll:
         assert bot.poll() == 1
         assert saved["buys"][0]["price"] == 11475.0
         assert bot._load_offset() == 9
+
+
+# ---------------------------------------------------------------- /gold and /pe (read-only live quotes)
+FIX = Path(__file__).parent
+
+
+def _rates(today_am=None):
+    page = (FIX / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
+    r = ga.parse_ibja_html(page)
+    r["chart"] = ga.parse_ibja_chart(page)
+    if today_am:
+        r["am"][date(2026, 12, 3)] = today_am
+    return r
+
+
+def _gr():
+    return ga.parse_goodreturns_html((FIX / "fixtures_goodreturns.html").read_text(encoding="utf-8"))
+
+
+class TestQuoteGold:
+    def test_ibja_published_shows_rate_and_buy2_trigger(self):
+        st = dec(buys=[{"date": "2026-12-01", "price": 11474.8, "reason": "x"}])
+        out = bot.quote_gold(date(2026, 12, 3), st, _rates((12390.0, 11350.0)), _gr())
+        assert "IBJA AM 03 Dec: 22K ₹11,350/g" in out
+        assert "Goodreturns 03 Dec): 22K ₹11,614/g" in out
+        # avg*0.97 (~₹11,738) is above Buy 1, so the rule is "≤ Buy 1 price"
+        assert "Buy 2 trigger: 22K ≤ ₹11,475/g" in out and "MET now" in out
+        assert "30-day avg" in out
+
+    def test_ibja_not_out_uses_scaled_goodreturns(self):
+        out = bot.quote_gold(date(2026, 12, 3), dec(), _rates(), _gr())
+        assert "hasn't published today's rate" in out and "Estimate now" in out
+        assert "Buy 1 trigger" in out and "15th" in out
+
+    def test_both_done(self):
+        st = dec(buys=[{"date": "2026-12-01", "price": 11474.8, "reason": "x"},
+                       {"date": "2026-12-02", "price": 11300.0, "reason": "x"}])
+        out = bot.quote_gold(date(2026, 12, 3), st, _rates((12390.0, 11350.0)), _gr())
+        assert "Both buys done" in out and "₹11,475" in out
+
+    def test_nothing_available(self):
+        out = bot.quote_gold(date(2026, 12, 3), dec(), {}, {})
+        assert out.startswith("⚠️ Couldn't get a gold rate")
+
+
+class TestRouting:
+    def _msg(self, text):
+        return {"text": text, "date": 1796280000, "chat": {"id": 1}}
+
+    def test_gold_and_pe_do_not_touch_state(self, monkeypatch):
+        monkeypatch.setattr(bot, "quote_gold", lambda today, st: "GOLD!")
+        monkeypatch.setattr(bot, "quote_pe", lambda: "PE!")
+        monkeypatch.setattr(ga, "load_state", lambda: dec())
+        saved = MagicMock()
+        monkeypatch.setattr(ga, "save_state", saved)
+        bot._handle_message(self._msg("/gold"))
+        bot._handle_message(self._msg("pe"))
+        bot._handle_message(self._msg("/gold@MyBot"))
+        assert not saved.called
+        texts = [c.args[0] for c in ga.send_telegram.call_args_list]
+        assert texts.count("GOLD!") == 2 and "PE!" in texts
+
+    def test_error_is_reported_not_raised(self, monkeypatch):
+        def boom():
+            raise RuntimeError("NSE down")
+        monkeypatch.setattr(bot, "quote_pe", boom)
+        bot._handle_message(self._msg("/pe"))
+        assert "NSE down" in ga.send_telegram.call_args_list[-1].args[0]
+
+    def test_help_lists_new_commands(self):
+        _, reply = bot.handle("/help", dec(), D)
+        assert "/gold" in reply and "/pe" in reply
