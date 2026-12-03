@@ -281,11 +281,21 @@ def poll(listen_seconds: int = 0) -> int:
     handled = 0
     while True:
         wait = max(0, min(25, int(end - time.monotonic())))
-        resp = requests.get(f"https://api.telegram.org/bot{token}/getUpdates",
-                            params={"offset": _load_offset(), "timeout": wait, "allowed_updates": '["message"]'},
-                            timeout=wait + 15)
-        resp.raise_for_status()
-        for upd in resp.json().get("result", []):
+        try:
+            resp = requests.get(f"https://api.telegram.org/bot{token}/getUpdates",
+                                params={"offset": _load_offset(), "timeout": wait, "allowed_updates": '["message"]'},
+                                timeout=wait + 15)
+            resp.raise_for_status()
+            updates = resp.json().get("result", [])
+        except Exception as exc:
+            # Never log the URL — it contains the bot token.
+            logger.warning("Telegram getUpdates failed (%s); retrying.", type(exc).__name__ +
+                           (f" {exc.response.status_code}" if getattr(exc, "response", None) is not None else ""))
+            if time.monotonic() >= end:
+                return handled
+            time.sleep(3)
+            continue
+        for upd in updates:
             _save_offset(int(upd["update_id"]) + 1)        # never process the same message twice
             msg = upd.get("message") or {}
             if str((msg.get("chat") or {}).get("id")) != chat:
