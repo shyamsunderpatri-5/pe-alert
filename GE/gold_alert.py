@@ -344,11 +344,76 @@ def ibja_today(rates: dict, today: date) -> tuple[float, float, tuple[date, floa
     return p24, p22, prev
 
 
+GOODRETURNS_URL = "https://www.goodreturns.in/gold-rates/"
+# From this IST time (the last cron run), a missing IBJA rate falls back to Goodreturns.
+FALLBACK_AFTER = os.getenv("FALLBACK_AFTER", "14:30")
+
+
+def parse_goodreturns_html(page: str) -> dict[date, tuple[float, float]]:
+    """Goodreturns 'Gold Rate in India for Last 10 Days' table as {date: (24K, 22K) ₹/g}."""
+    import html as _html
+    import re as _re
+    txt = _html.unescape(_re.sub(r"<[^>]+>", " ", page))
+    txt = _re.sub(r"\s+", " ", txt)
+    i = txt.find("Last 10 Days")
+    if i < 0:
+        return {}
+    out: dict[date, tuple[float, float]] = {}
+    row = _re.compile(r"([A-Z][a-z]{2} \d{2}, \d{4}) ₹\s*([\d,]+)(?: \([^)]*\))? ₹\s*([\d,]+)")
+    for m in row.finditer(txt[i:i + 3000]):
+        try:
+            d = datetime.strptime(m.group(1), "%b %d, %Y").date()
+            p24, p22 = float(m.group(2).replace(",", "")), float(m.group(3).replace(",", ""))
+        except ValueError:
+            continue
+        if is_valid_22k_price(p22) and p24 > p22:
+            out[d] = (p24, p22)
+    return out
+
+
+def fetch_goodreturns() -> dict[date, tuple[float, float]]:
+    resp = requests.get(GOODRETURNS_URL, timeout=30, headers={
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+    resp.raise_for_status()
+    return parse_goodreturns_html(resp.text)
+
+
+def ibja_ratio(gr: dict[date, tuple[float, float]], rates: dict | None) -> float | None:
+    """
+    Goodreturns 22K / IBJA 22K on the latest day both published. Goodreturns runs ~2-3% above
+    IBJA, so its rate must be scaled before comparing with the IBJA-based 30-day average.
+    """
+    ibja: dict[date, float] = dict((rates or {}).get("chart", {}))
+    ibja.update({d: v[1] for d, v in (rates or {}).get("am", {}).items()})
+    common = sorted(set(gr) & set(ibja))
+    if not common:
+        return None
+    r = gr[common[-1]][1] / ibja[common[-1]]
+    return r if 0.9 < r < 1.15 else None
+
+
+def goodreturns_today(gr: dict[date, tuple[float, float]], today: date,
+                      ratio: float) -> tuple[float, float, tuple[date, float] | None] | None:
+    """Today's Goodreturns rate scaled to IBJA level, in ibja_today()'s shape."""
+    if today not in gr:
+        return None
+    p24, p22 = gr[today]
+    prev_days = sorted(d for d in gr if d < today)
+    prev = (prev_days[-1], round(gr[prev_days[-1]][1] / ratio, 2)) if prev_days else None
+    return round(p24 / ratio, 2), round(p22 / ratio, 2), prev
+
+
+def _past_fallback_time() -> bool:
+    hh, mm = (int(x) for x in FALLBACK_AFTER.split(":"))
+    now = datetime.now(IST)
+    return (now.hour, now.minute) >= (hh, mm)
+
+
 def format_price_block(p22: float, p24: float | None, rate_date: date | None,
-                       shop_accounts: list[int] | None = None) -> str:
+                       shop_accounts: list[int] | None = None, rate_source: str = "IBJA AM") -> str:
     """Indian price lines + grams of 22K each shop account amount reserves at today's rate."""
     accounts = SHOP_ACCOUNTS if shop_accounts is None else shop_accounts
-    when = f" (IBJA AM, {rate_date.strftime('%d %b %Y')})" if rate_date else ""
+    when = f" ({rate_source}, {rate_date.strftime('%d %b %Y')})" if rate_date else ""
     line24 = f" | 24K ₹{round(p24):,}/g" if p24 else ""
     lines = [f"💰 India rate{when}: 22K ₹{round(p22):,}/g{line24}"]
     if accounts and p22 > 0:
@@ -503,6 +568,7 @@ def process_gold_price(
     price_24k: float | None = None,
     rate_date: date | None = None,
     shop_accounts: list[int] | None = None,
+    rate_source: str = "IBJA AM",
     buy_amounts: list[int] | None = None,
     buy1_deadline: int | None = None,
     buy2_deadline: int | None = None,
@@ -565,7 +631,8 @@ def process_gold_price(
                     f"(holidays). Invest that ₹{sum(amounts[len(st['buys']):]):,} today as well.")
         # Buys confirmed via Telegram (/bought) before this month's first check carry into the new month
         pending = [b for b in st.get("pending_buys", []) if str(b.get("date", ""))[:7] == current_month_str]
-        st = {"month": current_month_str, "month_high": today_price, "month_low": today_price,
+        keep = {k: st[k] for k in ("gr_ratio", "gr_ratio_date") if k in st}
+        st = {**keep, "month": current_month_str, "month_high": today_price, "month_low": today_price,
               "start_price": today_price, "buys": pending[:len(amounts)], "alerts_sent": [],
               "price_sum": 0.0, "price_count": 0}
         if pending:
@@ -669,7 +736,7 @@ def process_gold_price(
     st["alerts_sent"] = sorted(alerts_sent)
 
     block_amounts = shop_accounts if shop_accounts is not None else amounts[:1]
-    block = format_price_block(today_price, price_24k, rate_date, block_amounts)
+    block = format_price_block(today_price, price_24k, rate_date, block_amounts, rate_source)
     messages = [m if m.startswith("Gold month over") else f"{m}\n\n{block}" for m in messages]
     return st, messages
 
@@ -679,7 +746,8 @@ def process_gold_price(
 # ---------------------------------------------------------------------------
 
 def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
-                    current_date: date | None = None, simulated_avg: float | None = None) -> bool:
+                    current_date: date | None = None, simulated_avg: float | None = None,
+                    force_fallback: bool = False) -> bool:
     """
     Run one single daily check. Returns True on success.
 
@@ -692,37 +760,70 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
 
     p24k: float | None = None
     rate_date: date | None = None
+    rate_source = "IBJA AM"
     avg30: float | None = simulated_avg
     if simulated_price is not None:
         p22k = simulated_price
         logger.info("Using SIMULATED 22K gold price: ₹%.2f/g", p22k)
     else:
         today = current_date or today_ist()
+        last_run = force_fallback or (current_date is None and _past_fallback_time())
+        rates: dict | None = None
         try:
             rates = fetch_ibja_rates(today=today)
         except Exception as exc:
-            if st.get("fail_notified") != today.isoformat() and send_telegram(
-                    f"⚠️ Gold rate check failed ({exc}). Will retry in 30 min."):
-                st["fail_notified"] = today.isoformat()
-                save_state(st)
-            raise
-        found = ibja_today(rates, today)
-        if found is None:
-            logger.info("IBJA AM rate for %s not published yet (holiday or too early) — nothing to do.", today)
+            if not last_run:
+                if st.get("fail_notified") != today.isoformat() and send_telegram(
+                        f"⚠️ Gold rate check failed ({exc}). Will retry in 30 min."):
+                    st["fail_notified"] = today.isoformat()
+                    save_state(st)
+                raise
+            logger.warning("IBJA failed on the last run (%s) — trying Goodreturns.", exc)
+        found = ibja_today(rates, today) if rates else None
+        if found is None and not last_run:
+            logger.info("IBJA AM rate for %s not published yet — will retry; Goodreturns fallback from %s.",
+                        today, FALLBACK_AFTER)
             return True
+        if found is None:
+            try:
+                gr = fetch_goodreturns()
+            except Exception as exc:
+                logger.warning("Goodreturns fetch failed: %s", exc)
+                gr = {}
+            ratio = ibja_ratio(gr, rates) or st.get("gr_ratio")
+            found = goodreturns_today(gr, today, ratio) if ratio else None
+            if found is None:
+                logger.error("No gold rate for %s from IBJA or Goodreturns.", today)
+                if st.get("no_rate_notified") != today.isoformat() and send_telegram(
+                        f"⚠️ No gold rate today ({today:%d %b}): IBJA hasn't published and Goodreturns "
+                        "failed. No buy check was done — please check the rate yourself."):
+                    st["no_rate_notified"] = today.isoformat()
+                    save_state(st)
+                return True
+            rate_source = "Goodreturns scaled to IBJA level, IBJA not published"
+            logger.warning("Using Goodreturns for %s (scaled by %.4f to IBJA level).", today, ratio)
+        elif st.get("gr_ratio_date") != today.isoformat():
+            # Remember the Goodreturns/IBJA ratio, for days when the IBJA site is down entirely.
+            try:
+                r = ibja_ratio(fetch_goodreturns(), rates)
+                if r:
+                    st["gr_ratio"], st["gr_ratio_date"] = round(r, 4), today.isoformat()
+            except Exception as exc:
+                logger.info("Goodreturns ratio refresh skipped: %s", exc)
         p24k, p22k, prev = found
         rate_date = today
-        avg30 = avg_22k_30d(rates, today)
+        avg30 = avg_22k_30d(rates, today) if rates else None
         if avg30 is None:
             logger.warning("Not enough IBJA history for a %d-day average — only deadline / Buy-1 rules apply.", AVG_DAYS)
         if prev and st.get("last_check_date") != today.isoformat():
             # "Yesterday" = previous IBJA publishing day's official rate (not our sampling time)
             st["last_price"], st["last_check_date"] = prev[1], prev[0].isoformat()
-        logger.info("IBJA %s AM: 24K ₹%.2f/g | 22K ₹%.2f/g | prev %s | %d-day avg %s",
-                    today, p24k, p22k, prev, AVG_DAYS, avg30)
+        logger.info("%s %s: 24K ₹%.2f/g | 22K ₹%.2f/g | prev %s | %d-day avg %s",
+                    rate_source, today, p24k, p22k, prev, AVG_DAYS, avg30)
 
     updated_state, messages = process_gold_price(today_price=p22k, state=st, current_date=current_date,
-                                                  price_24k=p24k, rate_date=rate_date, avg_30d=avg30)
+                                                  price_24k=p24k, rate_date=rate_date, avg_30d=avg30,
+                                                  rate_source=rate_source)
 
     print("\n" + "=" * 60)
     print("  GOLD 22K DAILY EVALUATION RESULT")

@@ -145,3 +145,69 @@ class TestPeMessage:
         import main
         m = main._build_message(self._r(23.5, -2.1, "FAIR_VALUE", False), False, monthly_amount=10000)
         assert "DO NOT INVEST TODAY" in m and "carries forward (+₹10,000 next month)" in m
+
+
+class TestGoodreturnsFallback:
+    """Backup source when IBJA hasn't published by the last cron run (2:35 PM)."""
+
+    @staticmethod
+    def _gr():
+        page = (Path(__file__).parent / "fixtures_goodreturns.html").read_text(encoding="utf-8")
+        return ga.parse_goodreturns_html(page)
+
+    def test_parses_last_10_days(self):
+        gr = self._gr()
+        assert len(gr) == 10
+        assert gr[date(2026, 12, 3)] == (12670.0, 11614.0)
+        assert gr[date(2026, 12, 1)] == (12731.0, 11670.0)
+        assert ga.parse_goodreturns_html("<html>nothing</html>") == {}
+
+    def test_scaled_to_ibja_level(self):
+        gr = self._gr()
+        rates = {"am": {date(2026, 12, 1): (12400.6, 11358.9)}, "pm": {}, "chart": {date(2026, 11, 30): 11462.0}}
+        ratio = ga.ibja_ratio(gr, rates)
+        assert abs(ratio - 11670.0 / 11358.9) < 1e-9          # latest common day, AM preferred
+        p24, p22, prev = ga.goodreturns_today(gr, date(2026, 12, 3), ratio)
+        assert abs(p22 - 11614.0 / ratio) < 0.01
+        assert prev[0] == date(2026, 12, 2)
+        assert ga.goodreturns_today(gr, date(2026, 12, 4), ratio) is None
+        assert ga.ibja_ratio(gr, None) is None
+        assert ga.ibja_ratio(gr, {"am": {date(2026, 12, 1): (2.0, 1.0)}}) is None  # absurd ratio rejected
+
+    def _setup(self, monkeypatch, ibja, gr, state=None):
+        sent, saved = [], {}
+        monkeypatch.setattr(ga, "load_state", lambda: dict(state or {}))
+        monkeypatch.setattr(ga, "save_state", lambda s: saved.update(s))
+        monkeypatch.setattr(ga, "send_telegram", lambda m: sent.append(m) or True)
+        monkeypatch.setattr(ga, "fetch_ibja_rates", ibja)
+        monkeypatch.setattr(ga, "fetch_goodreturns", gr)
+        return sent, saved
+
+    def test_last_run_uses_goodreturns_when_ibja_missing(self, monkeypatch):
+        rates = {"am": {date(2026, 12, 1): (12400.6, 11358.9)}, "pm": {}, "chart": {}}
+        sent, saved = self._setup(monkeypatch, lambda **k: rates, self._gr)
+        assert ga.run_daily_check(current_date=date(2026, 12, 3), force_fallback=True)
+        assert sent and "Goodreturns" in sent[0]
+        assert saved["month"] == "2026-12"
+
+    def test_before_last_run_waits_for_ibja(self, monkeypatch):
+        rates = {"am": {}, "pm": {}, "chart": {}}
+        boom = lambda: (_ for _ in ()).throw(AssertionError("must not call Goodreturns yet"))
+        sent, saved = self._setup(monkeypatch, lambda **k: rates, boom)
+        assert ga.run_daily_check(current_date=date(2026, 12, 3)) is True
+        assert not sent and not saved
+
+    def test_ibja_down_uses_stored_ratio(self, monkeypatch):
+        def down(**k):
+            raise RuntimeError("IBJA down")
+        sent, saved = self._setup(monkeypatch, down, self._gr, {"gr_ratio": 1.025})
+        assert ga.run_daily_check(current_date=date(2026, 12, 3), force_fallback=True)
+        assert sent and "Goodreturns" in sent[0] and f"{round(11614 / 1.025):,}" in sent[0]
+
+    def test_both_down_sends_warning_once(self, monkeypatch):
+        def down(**k):
+            raise RuntimeError("down")
+        sent, saved = self._setup(monkeypatch, down, lambda: {})
+        assert ga.run_daily_check(current_date=date(2026, 12, 3), force_fallback=True)
+        assert len(sent) == 1 and "No gold rate today" in sent[0]
+        assert saved["no_rate_notified"] == "2026-12-03"
