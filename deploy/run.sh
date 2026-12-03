@@ -2,7 +2,7 @@
 # Run one alert job on the Oracle server.  Usage: run.sh gold | pe
 # Code lives in ~/app (git clone, auto-updated); state + logs live in ~/data (never touched by git).
 APP="$HOME/app"; DATA="$HOME/data"; PY="$HOME/venv/bin/python"
-export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json"
+export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json" SHARE_FILE="$DATA/share.json"
 mkdir -p "$DATA/logs"
 case "$1" in
   gold) cd "$APP/GE"  && exec flock -w 120 /tmp/gold.lock "$PY" gold_alert.py --check-now >> "$DATA/logs/gold.log" 2>&1 ;;

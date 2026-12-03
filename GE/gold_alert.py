@@ -26,6 +26,8 @@ import time
 import requests
 from dotenv import load_dotenv
 
+import share
+
 # Ensure UTF-8 on Windows
 if sys.platform == "win32":
     try:
@@ -822,8 +824,10 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
         if found is None:
             if today in rates.get("holidays", ()):
                 _notify_no_rate(st, today, "IBJA market holiday")
+                share.post_once("gold_none", today, share.gold_no_rate_message(today, holiday=True))
             elif last_run:
                 _notify_no_rate(st, today, "IBJA has not published today's AM rate")
+                share.post_once("gold_none", today, share.gold_no_rate_message(today, holiday=False))
             else:
                 logger.info("IBJA AM rate for %s not published yet — will retry.", today)
             return True
@@ -867,6 +871,13 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
         return False
     save_state(updated_state)
     logger.info("State saved to %s", _STATE_FILE)
+    if rate_date is not None:
+        # Market-only copy for the shared channel (no buys, amounts or prices paid). Once a day;
+        # a failed post is retried by the next run. Never affects the owner's alert.
+        n_days = sum(1 for d in am_hist if rate_date - timedelta(days=AVG_DAYS) <= d < rate_date)
+        if share.post_once("gold", rate_date, share.gold_message(
+                rate_date, p24k, p22k, prev, avg30, AVG_DAYS, n_days, BELOW_AVG_PCT)):
+            logger.info("Market-only gold update posted to the shared channel.")
     return True
 
 

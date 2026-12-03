@@ -30,6 +30,9 @@ from notifiers import REGISTRY
 from state_manager import load_state, record_alert_sent, should_send_alert
 import pool as pe_pool
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "GE"))
+import share  # noqa: E402  (market-only copy for the shared channel)
+
 try:
     from dotenv import load_dotenv
 
@@ -272,6 +275,16 @@ def main() -> None:
 
             if record_state:
                 record_alert_sent(result.as_of, result.current_pe, result.valuation_tier)
+
+        # Market-only copy for the shared channel: PE, median, tier, buy-zone level.
+        # No ladder %, fund or ₹ amounts. Once per NSE date; never affects the owner's alert.
+        try:
+            margin = float(cfg["trigger"]["margin_pct"])
+            zone = pe_pool.max_pe_at_or_below(result.exact_baseline(), margin)
+            if share.post_once("pe", result.as_of, share.pe_message(result, zone, margin)):
+                logger.info("Market-only PE update posted to the shared channel.")
+        except Exception:
+            logger.exception("Shared channel PE post failed (owner alert unaffected).")
 
     except Exception as exc:
         # Pipeline error — alert on every channel that works

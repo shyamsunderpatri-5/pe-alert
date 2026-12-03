@@ -27,6 +27,7 @@ import time
 import requests
 
 import gold_alert as ga
+import share
 
 logger = logging.getLogger("gold_bot")
 OFFSET_FILE = Path(os.getenv("BOT_OFFSET_FILE", str(ga._STATE_FILE.parent / "bot_offset.json")))
@@ -269,7 +270,8 @@ def poll(listen_seconds: int = 0) -> int:
         wait = max(0, min(25, int(end - time.monotonic())))
         try:
             resp = requests.get(f"https://api.telegram.org/bot{token}/getUpdates",
-                                params={"offset": _load_offset(), "timeout": wait, "allowed_updates": '["message"]'},
+                                params={"offset": _load_offset(), "timeout": wait,
+                                        "allowed_updates": '["message","my_chat_member"]'},
                                 timeout=wait + 15)
             resp.raise_for_status()
             updates = resp.json().get("result", [])
@@ -283,6 +285,9 @@ def poll(listen_seconds: int = 0) -> int:
             continue
         for upd in updates:
             _save_offset(int(upd["update_id"]) + 1)        # never process the same message twice
+            if "my_chat_member" in upd:
+                handled += _handle_channel_membership(upd["my_chat_member"], chat)
+                continue
             msg = upd.get("message") or {}
             if str((msg.get("chat") or {}).get("id")) != chat:
                 logger.warning("Ignored message from another chat.")
@@ -290,6 +295,34 @@ def poll(listen_seconds: int = 0) -> int:
             handled += _handle_message(msg)
         if time.monotonic() >= end:
             return handled
+
+
+def _handle_channel_membership(m: dict, owner_chat: str) -> int:
+    """
+    The owner added / removed the bot as a channel admin -> connect / disconnect the shared
+    (market-only) channel. Ignored if anyone else did it, or for groups and private chats.
+    """
+    ch = m.get("chat") or {}
+    if ch.get("type") != "channel":
+        return 0
+    if str((m.get("from") or {}).get("id")) != owner_chat:
+        logger.warning("Ignored channel change by someone other than the owner.")
+        return 0
+    status = (m.get("new_chat_member") or {}).get("status")
+    title = ch.get("title", "channel")
+    if status == "administrator":
+        share.connect(ch["id"], title)
+        ok = share.post(share.WELCOME)
+        ga.send_telegram(f"✅ Shared channel connected: {title}\n"
+                         "It gets market-only updates (gold rate, 30-day average, PE vs median). "
+                         "Never your buys, amounts or prices paid. Remove the bot from the channel to stop."
+                         + ("" if ok else "\n⚠️ Couldn't post the welcome message — give the bot 'Post messages' permission."))
+    elif status in ("left", "kicked", "member", "restricted"):
+        cur = share.channel()
+        if cur and cur["chat_id"] == str(ch["id"]):
+            share.disconnect()
+            ga.send_telegram(f"⏹️ Shared channel disconnected: {title}. Nothing more will be posted there.")
+    return 1
 
 
 @contextlib.contextmanager

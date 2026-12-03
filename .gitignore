@@ -18,3 +18,5 @@ build/
 # Oracle server runtime state
 data/
 logs/
+
+GE/share.json
