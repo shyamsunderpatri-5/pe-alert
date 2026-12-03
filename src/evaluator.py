@@ -146,14 +146,10 @@ def evaluate(
     # 8. Actionable Valuation Tiers (Strategy 2: Valuation Top-up & Tranche Rules)
     if discount >= DEEP_VALUE_PCT:
         valuation_tier = "DEEP_VALUE"
-        action_guidance = "🟢 Deep Value Zone (≥15% discount) — Large Pool: Deploy remaining 50% reserve now! Peak bargain valuation."
+        action_guidance = "🟢 Deep Value Zone (≥15% discount) — invest 100% of your remaining PE money (ladder)."
     elif discount >= MILD_VALUE_PCT:
         valuation_tier = "MILD_VALUE"
-        action_guidance = (
-            "🟡 Mild Value Zone (7% to 15% discount) — "
-            "Small Pool (₹10k-₹15k): Deploy 100%. "
-            "Large Pool (₹30k-₹50k+): Deploy 50% now (Tranche 1), keep 50% reserve for Deep Value."
-        )
+        action_guidance = "🟡 Mild Value Zone (7% to 15% discount) — invest the ladder % of your remaining PE money."
     elif discount >= 0.0:
         valuation_tier = "FAIR_VALUE"
         action_guidance = "⚪ Fairly Valued (0% to 7% discount) — No dip. Forward cash pool to next month."
@@ -174,9 +170,11 @@ def evaluate(
         baseline_pe=round(base, 2),
         window_years=window_years,
         triggered=triggered,
-        discount_pct=round(discount, 1),
+        discount_pct=math.trunc(discount * 100) / 100,   # cut to 2 dp: 6.996 shows 6.99, never 7.0
         valuation_tier=valuation_tier,
         action_guidance=action_guidance,
         days_stale=days_stale,
         history_5d=history_5d,
+        discount_exact=discount,
+        baseline_exact=base,
     )

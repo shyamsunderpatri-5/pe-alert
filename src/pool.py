@@ -26,6 +26,16 @@ def invest_percent(discount_pct: float) -> int:
     return 0
 
 
+def max_pe_at_or_below(ref_pe: float, pct_below: float) -> float:
+    """
+    Highest PE (NSE publishes 2 decimals) that is at least `pct_below` % under `ref_pe`.
+    Rounded DOWN, never to nearest: if the exact limit is 21.867, a PE of 21.87 does NOT qualify,
+    so the message must say 21.86.
+    """
+    import math
+    return math.floor(ref_pe * (1 - pct_below / 100) * 100 + 1e-9) / 100
+
+
 def ladder_text() -> str:
     bands = []
     floors = [f for f, _ in sorted(LADDER)]

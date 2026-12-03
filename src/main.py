@@ -57,7 +57,7 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
                    deeper_dip_pct: float = 1.5) -> str:
     """Format the PE message. Buy alerts give a % of the PE money you still have (no balance tracking)."""
     rupee = pe_pool.inr
-    pct = pe_pool.invest_percent(r.discount_pct) if r.triggered else 0
+    pct = pe_pool.invest_percent(r.exact_discount()) if r.triggered else 0
 
     if r.triggered and is_action_alert:
         header = "🟢 *PE BUY ALERT (DIP DETECTED)*"
@@ -86,7 +86,7 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
     if r.triggered and is_action_alert:
         ex = [m for m in (monthly_amount, 2 * monthly_amount, 3 * monthly_amount) if m]
         examples = " · ".join(f"₹{rupee(m)} → ₹{rupee(m * pct // 100)}" for m in ex)
-        next_pe = round(r.current_pe * (1 - deeper_dip_pct / 100), 2)
+        next_pe = pe_pool.max_pe_at_or_below(r.current_pe, deeper_dip_pct)
         msg_lines += [
             f"• 🟢 *INVEST NOW: {pct}% of the PE money you still have* — lump sum (one-time), not SIP",
             f"• *Examples* (money you have → invest): {examples}",
@@ -95,7 +95,7 @@ def _build_message(r, is_action_alert: bool = True, allocation_note: str | None 
         ]
     elif r.triggered:
         since = f" (PE {last_alert_pe} on {last_alert_date})" if last_alert_pe else ""
-        target = (f" Next buy alert if PE ≤ {round(float(last_alert_pe) * (1 - deeper_dip_pct / 100), 2)}."
+        target = (f" Next buy alert if PE ≤ {pe_pool.max_pe_at_or_below(float(last_alert_pe), deeper_dip_pct)}."
                   if last_alert_pe else "")
         msg_lines.append(f"• Market is still cheap but NOT lower than your last buy alert{since}. Hold your money.{target}")
         msg_lines.append(f"• Unused money carries forward; ₹{rupee(monthly_amount)} gets added next month.")

@@ -61,7 +61,7 @@ class TestEvaluate:
         r = evaluate(df, "TEST", window_years=5, margin_pct=7.0)
         assert r.triggered is True
         assert r.valuation_tier == "MILD_VALUE"
-        assert "Tranche 1" in r.action_guidance
+        assert "ladder" in r.action_guidance
 
     def test_shallow_dip_not_triggered_at_7pct(self):
         # Median ≈ 23.0, Current = 21.90 -> discount ~4.8% (below 7% threshold)
@@ -102,3 +102,41 @@ class TestEvaluate:
         pe_vals = [pe for _, pe in r.history_5d]
         assert pe_vals == [24.0, 23.5, 23.0, 22.5, 22.0]
         assert r.current_pe == 22.0
+
+
+class TestBoundaryAccuracy:
+    """Decisions use the exact discount; displayed limits are rounded DOWN (audit 2026-12-03)."""
+
+    @staticmethod
+    def _eval(current_pe, median_pe=23.0):
+        today = datetime(2026, 12, 3).date()
+        days = pd.bdate_range(end=pd.Timestamp(today) - pd.Timedelta(days=1), periods=1200)
+        df = pd.DataFrame({"DATE": list(days) + [pd.Timestamp(today)],
+                           "pe": [median_pe] * len(days) + [current_pe]})
+        return evaluate(df, "NIFTY 500", 5, margin_pct=7.0, today=today)
+
+    def test_ladder_uses_exact_discount_not_rounded(self):
+        import pool
+        r = self._eval(20.94)                      # exact 8.9565% below 23.0
+        assert r.triggered and r.valuation_tier == "MILD_VALUE"
+        assert pool.invest_percent(r.exact_discount()) == 25   # old code rounded to 9.0 -> 40%
+        assert r.discount_pct == 8.95
+
+    def test_just_below_7_never_displays_7(self):
+        r = self._eval(21.40)                      # exact 6.9565%
+        assert not r.triggered and r.valuation_tier == "FAIR_VALUE"
+        assert r.discount_pct == 6.95              # old code showed 7.0 next to "not in buy zone"
+
+    def test_exactly_7_is_a_buy(self):
+        r = self._eval(21.39)                      # 7.0% exactly (23 x 0.93)
+        assert r.triggered and r.discount_pct == 7.0
+
+    def test_thresholds_round_down(self):
+        import pool
+        assert pool.max_pe_at_or_below(23.513, 7.0) == 21.86   # exact 21.867 -> 21.87 would NOT trigger
+        assert pool.max_pe_at_or_below(23.0, 7.0) == 21.39     # exact limit kept, no float drift
+        assert pool.max_pe_at_or_below(20.65, 1.5) == 20.34
+        r = self._eval(21.87, 23.513)
+        assert not r.triggered                     # proves 21.87 is outside the zone
+        r = self._eval(21.86, 23.513)
+        assert r.triggered

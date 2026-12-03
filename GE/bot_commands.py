@@ -127,13 +127,13 @@ def quote_pe() -> str:
     except Exception as exc:
         return f"⚠️ Couldn't get PE right now ({exc}). Try again in a few minutes."
     margin = cfg["trigger"]["margin_pct"]
-    buy_pe = round(r.baseline_pe * (1 - margin / 100), 2)
+    buy_pe = pe_pool.max_pe_at_or_below(r.exact_baseline(), margin)
     direction = "below" if r.discount_pct >= 0 else "above"
     lines = [f"📊 {r.index_name} PE (NSE close {r.as_of}): {r.current_pe}",
              f"{cfg['baseline']['window_years']}Y median: {r.baseline_pe} — now {abs(r.discount_pct)}% {direction}",
              f"Tier: {r.valuation_tier}"]
     if r.triggered:
-        lines.append(f"🟢 In BUY zone — ladder says invest {pe_pool.invest_percent(r.discount_pct)}% "
+        lines.append(f"🟢 In BUY zone — ladder says invest {pe_pool.invest_percent(r.exact_discount())}% "
                      f"of your remaining PE money.")
     else:
         lines.append(f"❌ Not in buy zone. Buy zone starts at PE ≤ {buy_pe} ({margin:g}% below median).")
@@ -143,7 +143,7 @@ def quote_pe() -> str:
         lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')} "
                      "(last month — a new month alerts as soon as PE enters the buy zone).")
     elif last.get("last_alert_pe"):
-        nxt = round(float(last["last_alert_pe"]) * (1 - float(cfg["cooldown"].get("deeper_dip_pct", 1.5)) / 100), 2)
+        nxt = pe_pool.max_pe_at_or_below(float(last["last_alert_pe"]), float(cfg["cooldown"].get("deeper_dip_pct", 1.5)))
         lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')} "
                      f"(next alert this month only if PE ≤ {nxt}).")
     lines.append("ℹ️ NSE publishes PE after market close; during the day this is the last close.")
