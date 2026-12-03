@@ -5,9 +5,11 @@ SHELL=/bin/bash
 # Auto-deploy: pull new code from GitHub every 5 min (tests must pass, else rollback)
 */5 * * * * cp "$HOME/app/deploy/update.sh" /tmp/update.sh && bash /tmp/update.sh
 
-# Gold: IBJA AM rate is published ~12 noon (Mon-Fri). Check 12:05 PM, retry every 30 min till 2:35 PM.
+# Gold: IBJA AM rate is published ~12 noon (Mon-Fri). Check 12:05 PM, retry every 30 min till 3:05 PM
+# (before the 3:30 PM ETF cut-off). Official IBJA rates only; if none by 3:05 PM, a "no rate today" notice.
 # (Runs once per day; later runs the same day send nothing.)
 5,35 12-14 * * 1-5 "$HOME/app/deploy/run.sh" gold
+5 15 * * 1-5 "$HOME/app/deploy/run.sh" gold
 
 # Telegram commands (/gold, /pe, /bought, /skip, /status): listens all the time, replies in seconds
 * * * * * "$HOME/app/deploy/run.sh" bot

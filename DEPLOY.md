@@ -24,7 +24,7 @@ So: change code locally → commit → push. Nothing is copied by hand. Schedule
 ## Schedules (IST)
 | Job | When | Act on a buy signal |
 |---|---|---|
-| Gold (IBJA India rate, 22K + 24K, shop grams) — 2 buys of ₹11,000/month | 12:05 PM, retried every 30 min till 2:35 PM, Mon–Fri | same day: GOLDBEES before 3:30 PM, or pay the shop |
+| Gold (IBJA India rate, 22K + 24K, shop grams) — 2 buys of ₹11,000/month | 12:05 PM, retried every 30 min till 3:05 PM, Mon–Fri (official IBJA AM rate only; "no rate today" notice if IBJA does not publish) | same day: GOLDBEES before 3:30 PM, or pay the shop |
 | PE (NIFTY 500) — buy alerts give a % of your remaining money | 9:30 PM Mon–Fri | next trading day before 2 PM |
 
 ## Telegram commands (gold)

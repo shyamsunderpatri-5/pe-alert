@@ -125,42 +125,49 @@ FIX = Path(__file__).parent
 
 
 def _rates(today_am=None):
-    page = (FIX / "fixtures_ibja_lagging.html").read_text(encoding="utf-8")
-    r = ga.parse_ibja_html(page)
-    r["chart"] = ga.parse_ibja_chart(page)
-    if today_am:
+    """Official IBJA data from the 30-day PDF fixture (3 Dec AM present unless removed)."""
+    pdf = ga.parse_ibja_pdf_text((FIX / "fixtures_ibja_30days.txt").read_text(encoding="utf-8"))
+    r = {"am": dict(pdf["am"]), "pm": dict(pdf["pm"]), "holidays": pdf["holidays"]}
+    if today_am is None:
+        r["am"].pop(date(2026, 12, 3), None)
+    else:
         r["am"][date(2026, 12, 3)] = today_am
     return r
 
 
-def _gr():
-    return ga.parse_goodreturns_html((FIX / "fixtures_goodreturns.html").read_text(encoding="utf-8"))
-
-
 class TestQuoteGold:
-    def test_ibja_published_shows_rate_and_buy2_trigger(self):
+    def test_official_rate_and_buy2_trigger_same_as_alert(self):
         st = dec(buys=[{"date": "2026-12-01", "price": 11474.8, "reason": "x"}])
-        out = bot.quote_gold(date(2026, 12, 3), st, _rates((12390.0, 11350.0)), _gr())
-        assert "IBJA AM 03 Dec: 22K ₹11,350/g" in out
-        assert "Goodreturns 03 Dec): 22K ₹11,614/g" in out
-        # avg*0.97 (~₹11,738) is above Buy 1, so the rule is "≤ Buy 1 price"
-        assert "Buy 2 trigger: 22K ≤ ₹11,475/g" in out and "MET now" in out
-        assert "30-day avg" in out
+        r = _rates((12602.5, 11543.9))
+        out = bot.quote_gold(date(2026, 12, 3), st, r)
+        assert "IBJA AM 03 Dec (official): 22K ₹11,543.90/g | 24K ₹12,602.50/g" in out
+        avg = ga.avg_22k_30d(r["am"], date(2026, 12, 3))
+        lvl, _ = ga.next_buy_trigger(st["buys"], avg)
+        assert f"Buy 2 trigger: 22K ≤ ₹{lvl:,.2f}/g" in out and "not met" in out
+        assert f"₹{avg:,.2f}/g" in out and "official AM, 20 trading days" in out
 
-    def test_ibja_not_out_uses_scaled_goodreturns(self):
-        out = bot.quote_gold(date(2026, 12, 3), dec(), _rates(), _gr())
-        assert "hasn't published today's rate" in out and "Estimate now" in out
+    def test_not_published_shows_latest_official_no_estimate(self):
+        out = bot.quote_gold(date(2026, 12, 3), dec(), _rates())
+        assert "hasn't published today's AM rate" in out
+        assert "Latest official IBJA AM (02 Dec): 22K ₹11,358.00/g" in out
+        assert "MET" not in out and "not met" not in out and "stimate" not in out
         assert "Buy 1 trigger" in out and "15th" in out
+
+    def test_holiday(self):
+        out = bot.quote_gold(date(2026, 11, 24), dec(month="2026-11"), _rates())
+        assert "market holiday" in out
 
     def test_both_done(self):
         st = dec(buys=[{"date": "2026-12-01", "price": 11474.8, "reason": "x"},
                        {"date": "2026-12-02", "price": 11300.0, "reason": "x"}])
-        out = bot.quote_gold(date(2026, 12, 3), st, _rates((12390.0, 11350.0)), _gr())
+        out = bot.quote_gold(date(2026, 12, 3), st, _rates((12602.5, 11543.9)))
         assert "Both buys done" in out and "₹11,475" in out
 
-    def test_nothing_available(self):
-        out = bot.quote_gold(date(2026, 12, 3), dec(), {}, {})
-        assert out.startswith("⚠️ Couldn't get a gold rate")
+    def test_site_down(self, monkeypatch):
+        def down(**k):
+            raise RuntimeError("timeout")
+        monkeypatch.setattr(ga, "fetch_ibja_rates", down)
+        assert bot.quote_gold(date(2026, 12, 3), dec()).startswith("⚠️ IBJA website not reachable")
 
 
 class TestRouting:

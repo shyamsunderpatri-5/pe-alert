@@ -7,7 +7,7 @@ Telegram commands for the gold plan, so you can correct what the program thinks 
     /status         buys this month and what happens next
     /help           this list
 
-    /gold           live gold rate + distance to your buy trigger (read-only)
+    /gold           official IBJA rate + your buy trigger price (read-only, no estimates)
     /pe             live NIFTY 500 PE + buy zone (read-only)
 
 Started every minute by cron (deploy/run.sh bot) and long-polls ~55 s, so replies come in seconds.
@@ -50,74 +50,60 @@ def _pct_vs(p: float, ref: float) -> str:
     return f"{abs(d):.1f}% {'below' if d < 0 else 'above'}"
 
 
-def quote_gold(today: date, st: dict, rates: dict | None = None, gr: dict | None = None) -> str:
-    """Read-only live gold snapshot (IBJA + Goodreturns) with the plan's trigger prices."""
-    lines: list[str] = []
+def quote_gold(today: date, st: dict, rates: dict | None = None) -> str:
+    """
+    Read-only gold snapshot from official IBJA rates only — no estimates. Trigger prices come from
+    ga.next_buy_trigger, the same function the daily alert uses.
+    """
     if rates is None:
         try:
             rates = ga.fetch_ibja_rates(retries=1, today=today)
         except Exception as exc:
-            rates = {}
-            lines.append(f"⚠️ IBJA not reachable ({exc}).")
-    if gr is None:
-        try:
-            gr = ga.fetch_goodreturns()
-        except Exception:
-            gr = {}
-
+            return f"⚠️ IBJA website not reachable right now ({exc}). Try again in a few minutes."
+    st = json.loads(json.dumps(st or {}))
+    am_hist = ga.merge_am_history(st, rates, today)
     am, pm = rates.get("am", {}), rates.get("pm", {})
+    lines: list[str] = []
     p22 = None
     if today in am:
         p24, p22 = am[today]
-        lines.append(f"💰 Gold now — IBJA AM {today:%d %b}: 22K ₹{round(p22):,}/g | 24K ₹{round(p24):,}/g")
+        lines.append(f"💰 IBJA AM {today:%d %b} (official): 22K ₹{p22:,.2f}/g | 24K ₹{p24:,.2f}/g")
         if today in pm:
-            lines.append(f"   IBJA PM: 22K ₹{round(pm[today][1]):,}/g | 24K ₹{round(pm[today][0]):,}/g")
+            lines.append(f"   IBJA PM {today:%d %b}: 22K ₹{pm[today][1]:,.2f}/g | 24K ₹{pm[today][0]:,.2f}/g")
     else:
-        known = {**rates.get("chart", {}), **{d: v[1] for d, v in am.items()}}
-        if known:
-            d = max(known)
-            lines.append(f"⏳ IBJA hasn't published today's rate yet (usually ~12 noon). "
-                         f"Latest IBJA ({d:%d %b}): 22K ₹{round(known[d]):,}/g")
-        ratio = ga.ibja_ratio(gr, rates) or st.get("gr_ratio")
-        if today in gr and ratio:
-            p22 = round(gr[today][1] / ratio, 2)
-            lines.append(f"💰 Estimate now (Goodreturns scaled to IBJA level): 22K ₹{round(p22):,}/g")
-    if today in gr:
-        lines.append(f"🏪 Jeweller rate (Goodreturns {today:%d %b}): 22K ₹{round(gr[today][1]):,}/g | "
-                     f"24K ₹{round(gr[today][0]):,}/g")
-    if p22 is None and not lines:
-        return "⚠️ Couldn't get a gold rate right now from IBJA or Goodreturns. Try again in a few minutes."
+        if today in rates.get("holidays", ()):
+            lines.append(f"🏖️ {today:%d %b} is an IBJA market holiday — no official rate today.")
+        else:
+            lines.append(f"⏳ IBJA hasn't published today's AM rate yet (usually 12:00–12:30 PM).")
+        if am:
+            d = max(am)
+            lines.append(f"Latest official IBJA AM ({d:%d %b}): 22K ₹{am[d][1]:,.2f}/g | 24K ₹{am[d][0]:,.2f}/g")
 
-    avg = ga.avg_22k_30d(rates, today) if rates else None
+    avg = ga.avg_22k_30d(am_hist, today)
     month = today.strftime("%Y-%m")
     buys = st.get("buys", []) if st.get("month") == month else []
     lines.append("")
     if avg:
-        trig_avg = avg * (1 - ga.BELOW_AVG_PCT / 100)
-        lines.append(f"📊 {ga.AVG_DAYS}-day avg 22K: ₹{round(avg):,}/g"
-                     + (f" — now {_pct_vs(p22, avg)}" if p22 else ""))
+        n_days = sum(1 for d in am_hist if today - ga.timedelta(days=ga.AVG_DAYS) <= d < today)
+        lines.append(f"📊 {ga.AVG_DAYS}-day avg (official AM, {n_days} trading days): ₹{avg:,.2f}/g"
+                     + (f" — today {_pct_vs(p22, avg)}" if p22 else ""))
     else:
-        trig_avg = None
+        lines.append(f"📊 {ga.AVG_DAYS}-day average: not enough official AM rates available right now.")
     n = len(ga.BUY_AMOUNTS)
     if len(buys) >= n:
         paid = ", ".join("₹{:,}".format(round(b["price"])) for b in buys)
         lines.append(f"✅ Both buys done this month ({paid}).")
-    elif not buys:
-        if trig_avg:
-            hit = p22 is not None and p22 <= trig_avg
-            lines.append(f"🎯 Buy 1 trigger: 22K ≤ ₹{round(trig_avg):,}/g ({ga.BELOW_AVG_PCT:g}% below avg)"
-                         + (" — ✅ MET now" if hit else ""))
-        lines.append(f"   Otherwise Buy 1 on the {ga._ordinal(ga.BUY1_DEADLINE)}.")
     else:
-        b1 = float(buys[0]["price"])
-        trig = b1 * (1 - ga.BUY2_BELOW_BUY1_PCT / 100)
-        if trig_avg:
-            trig = max(trig, min(trig_avg, b1))
-        hit = p22 is not None and p22 <= trig
-        lines.append(f"🎯 Buy 2 trigger: 22K ≤ ₹{round(trig):,}/g (Buy 1 was ₹{round(b1):,})"
-                     + (" — ✅ MET now" if hit else ""))
-        lines.append(f"   Otherwise Buy 2 on the {ga._ordinal(ga.BUY2_DEADLINE)}.")
-    lines.append("ℹ️ Snapshot only — the 12:05 PM check sends the actual buy alert.")
+        lvl, why = ga.next_buy_trigger(buys, avg)
+        k = len(buys) + 1
+        deadline = ga.BUY1_DEADLINE if k == 1 else ga.BUY2_DEADLINE
+        if lvl:
+            status = ""
+            if p22 is not None:
+                status = " — ✅ MET today" if ga._lte(p22, lvl) else f" — not met (today ₹{p22 - lvl:,.2f} above)"
+            lines.append(f"🎯 Buy {k} trigger: 22K ≤ ₹{lvl:,.2f}/g ({why}){status}")
+        lines.append(f"   Otherwise Buy {k} on the {ga._ordinal(deadline)}.")
+    lines.append("ℹ️ Official IBJA rates only. The 12:05 PM check sends the actual buy alert.")
     return "\n".join(lines)
 
 

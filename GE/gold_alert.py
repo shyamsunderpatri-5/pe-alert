@@ -260,7 +260,7 @@ def _add_today_box(page: str, out: dict[str, dict[date, tuple[float, float]]],
     box = {s: (span(f"lblGold999_{s.upper()}"), span(f"lblGold916_{s.upper()}")) for s in ("am", "pm")}
     matches_chart = chart_999 in (box["am"][0], box["pm"][0])
     if today is not None and d < today and box["am"][0] and not matches_chart:
-        # Chart gets today's point only in the evening (after PM), but our cron runs at noon-2:35 PM
+        # Chart gets today's point only in the evening (after PM), but our cron runs at noon-3:05 PM
         # (missed alerts on 1 and 2 Dec). IBJA resets the box each morning ("Rates will be uploaded
         # soon"), so a filled box that differs from the chart's last day is today's rate.
         d = today
@@ -274,9 +274,74 @@ def _add_today_box(page: str, out: dict[str, dict[date, tuple[float, float]]],
             out[sess][d] = (round(p999, 2), round(p916, 2))
 
 
+def _ibja_pdf_url(page: str) -> str | None:
+    """Link to IBJA's official 30-day PDF ("Daily Opening and Closing Market Rate") on the home page."""
+    import re as _re
+    from urllib.parse import urljoin
+    m = _re.search(r'href="([^"]*30DaysPdf/[^"]+\.pdf)"', page)
+    return requests.utils.requote_uri(urljoin(IBJA_URL, m.group(1))) if m else None
+
+
+def parse_ibja_pdf_text(text: str) -> dict:
+    """
+    Text of IBJA's official 30-day PDF -> {"am": {date: (24K, 22K)}, "pm": {...}, "holidays": {date}}
+    in ₹/g (the PDF is per 10 g). A full row is date + 12 numbers: 999, 995, 916, 750, 585, silver,
+    each as AM then PM ("-" = not published). A row with 6 numbers has the AM rates only (PM not out yet).
+    """
+    import re as _re
+    out: dict = {"am": {}, "pm": {}, "holidays": set()}
+    for line in text.splitlines():
+        m = _re.match(r"\s*(\d{2}-[A-Za-z]{3}-\d{2})\s+(.*)$", line)
+        if not m:
+            continue
+        try:
+            d = datetime.strptime(m.group(1), "%d-%b-%y").date()
+        except ValueError:
+            continue
+        rest = m.group(2).strip()
+        if "holiday" in rest.lower():
+            out["holidays"].add(d)
+            continue
+        toks = rest.split()
+        if not toks or not all(_re.fullmatch(r"[\d,]+|-", t) for t in toks):
+            continue                                  # SAT / SUN rows
+        v = [None if t == "-" else float(t.replace(",", "")) / 10.0 for t in toks]
+        if len(v) == 12:
+            sessions = {"am": (v[0], v[4]), "pm": (v[1], v[5])}
+        elif len(v) == 6:
+            sessions = {"am": (v[0], v[2])}
+        else:
+            logger.warning("IBJA PDF row for %s has %d values — skipped.", d, len(v))
+            continue
+        for sess, (p999, p916) in sessions.items():
+            if p999 and p916 and is_valid_22k_price(p916) and p999 > p916:
+                out[sess][d] = (round(p999, 2), round(p916, 2))
+    return out
+
+
+def fetch_ibja_pdf(page: str) -> dict:
+    url = _ibja_pdf_url(page)
+    if not url:
+        raise ValueError("no 30-day PDF link on the IBJA page")
+    import io
+    from pypdf import PdfReader
+    resp = requests.get(url, timeout=60, headers={
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+    resp.raise_for_status()
+    text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(resp.content)).pages)
+    parsed = parse_ibja_pdf_text(text)
+    if not parsed["am"]:
+        raise ValueError("IBJA PDF had no rates (layout changed?)")
+    return parsed
+
+
 def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20,
-                     today: date | None = None) -> dict[str, dict[date, tuple[float, float]]]:
-    """Download and parse IBJA benchmark rates (the rates Indian jewellers use)."""
+                     today: date | None = None) -> dict:
+    """
+    Official IBJA benchmark rates: {"am": {...}, "pm": {...}, "holidays": set, "pdf_ok": bool}.
+    The home page gives today's rate (box) and a few days of history; the 30-day PDF gives every
+    AM/PM rate for the 30-day average. PDF values win where both have a day (same official data).
+    """
     last_err: Exception | None = None
     for attempt in range(1, retries + 1):
         try:
@@ -284,9 +349,16 @@ def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20,
                 "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
             resp.raise_for_status()
             rates = parse_ibja_html(resp.text, today)
+            rates["holidays"], rates["pdf_ok"] = set(), False
+            try:
+                pdf = fetch_ibja_pdf(resp.text)
+                for sess in ("am", "pm"):
+                    rates[sess].update(pdf[sess])
+                rates["holidays"], rates["pdf_ok"] = pdf["holidays"], True
+            except Exception as exc:
+                logger.warning("IBJA 30-day PDF unavailable (%s) — using page + saved AM history.", exc)
             if not rates["am"] and not rates["pm"]:
                 raise ValueError("IBJA page had no rate tables (layout changed?)")
-            rates["chart"] = parse_ibja_chart(resp.text)
             return rates
         except Exception as exc:
             last_err = exc
@@ -296,41 +368,56 @@ def fetch_ibja_rates(retries: int = 3, retry_gap_sec: int = 20,
     raise RuntimeError(f"Could not fetch IBJA gold rates: {last_err}")
 
 
-def parse_ibja_chart(page: str) -> dict[date, float]:
-    """IBJA's gold chart data (~80 trading days of daily 916 rates) as {date: 22K ₹/g}."""
-    import html as _html
-    import json as _json
-    import re as _re
-    m = _re.search(r'id="HdnGold"\s+value="([^"]*)"', page)
-    if not m:
-        return {}
-    try:
-        chart = _json.loads(_html.unescape(m.group(1)))
-        out = {}
-        for lbl, v in zip(chart["labels"], chart["purity916"]):
-            p = float(v) / 10.0
-            if is_valid_22k_price(p):
-                out[datetime.strptime(lbl, "%d/%m/%Y").date()] = round(p, 2)
-        return out
-    except (ValueError, KeyError, TypeError):
-        return {}
+def merge_am_history(st: dict, rates: dict, today: date, keep_days: int = 70) -> dict[date, float]:
+    """
+    Official IBJA AM 22K rates seen so far, saved in state (am_history) so the 30-day average stays
+    exact even on a day the PDF can't be downloaded. Returns {date: 22K ₹/g}.
+    """
+    hist: dict[date, float] = {}
+    for k, v in (st.get("am_history") or {}).items():
+        try:
+            hist[date.fromisoformat(k)] = float(v)
+        except (ValueError, TypeError):
+            continue
+    hist.update({d: v[1] for d, v in (rates or {}).get("am", {}).items()})
+    cutoff = today - timedelta(days=keep_days)
+    hist = {d: v for d, v in hist.items() if d >= cutoff and is_valid_22k_price(v)}
+    st["am_history"] = {d.isoformat(): round(v, 2) for d, v in sorted(hist.items())}
+    return hist
 
 
-def avg_22k_30d(rates: dict, today: date, days: int = AVG_DAYS, min_points: int = 10) -> float | None:
+def avg_22k_30d(am_22k: dict[date, float], today: date, days: int = AVG_DAYS,
+                min_points: int = 15) -> float | None:
     """
-    Average 22K ₹/g over the `days` calendar days before today (today excluded), from IBJA's
-    daily history — it spans month boundaries, unlike the old month-high rule. Uses the chart
-    series, falling back to the PM / AM tables. None if there is too little history.
+    Average of the official IBJA **AM** 22K rates over the `days` calendar days before today
+    (today excluded) — the same session as the daily price it is compared with. None if fewer
+    than `min_points` trading days are known (30 calendar days ≈ 20-22 trading days).
     """
-    series: dict[date, float] = {}
-    for key in ("am", "pm"):
-        series.update({d: v[1] for d, v in rates.get(key, {}).items()})
-    series.update(rates.get("chart", {}))
+    if am_22k and isinstance(next(iter(am_22k.values())), tuple):     # accept rates["am"] too
+        am_22k = {d: v[1] for d, v in am_22k.items()}
     start = today - timedelta(days=days)
-    vals = [v for d, v in series.items() if start <= d < today]
+    vals = [v for d, v in am_22k.items() if start <= d < today]
     if len(vals) < min_points:
         return None
     return round(sum(vals) / len(vals), 2)
+
+
+def next_buy_trigger(buys: list[dict], avg: float | None, below_avg_pct: float = BELOW_AVG_PCT,
+                     below_pct: float = BUY2_BELOW_BUY1_PCT) -> tuple[float | None, str]:
+    """
+    The 22K price at or below which the NEXT buy triggers, and why. Used by the daily alert and
+    by /gold, so both always show the same number.
+      Buy 1: 22K <= avg x (1 - 3%)
+      Buy 2: 22K <= Buy1 x (1 - 1%), or 22K <= avg x (1 - 3%) while not above Buy 1
+    """
+    avg_level = avg * (1.0 - below_avg_pct / 100.0) if avg else None
+    if not buys:
+        return avg_level, (f"{below_avg_pct:g}% below {AVG_DAYS}-day avg ₹{round(avg):,}" if avg else "")
+    b1 = float(buys[0]["price"])
+    lvl, why = b1 * (1 - below_pct / 100), f"{below_pct:g}% below Buy 1"
+    if avg_level and min(avg_level, b1) > lvl:
+        lvl, why = min(avg_level, b1), f"{below_avg_pct:g}% below {AVG_DAYS}-day avg ₹{round(avg):,}, not above Buy 1"
+    return lvl, why
 
 
 def ibja_today(rates: dict, today: date) -> tuple[float, float, tuple[date, float] | None] | None:
@@ -344,67 +431,12 @@ def ibja_today(rates: dict, today: date) -> tuple[float, float, tuple[date, floa
     return p24, p22, prev
 
 
-GOODRETURNS_URL = "https://www.goodreturns.in/gold-rates/"
-# From this IST time (the last cron run), a missing IBJA rate falls back to Goodreturns.
-FALLBACK_AFTER = os.getenv("FALLBACK_AFTER", "14:30")
+# After this IST time (the last cron run), a day with no official IBJA AM rate gets a "no rate" notice.
+NO_RATE_NOTICE_AFTER = os.getenv("NO_RATE_NOTICE_AFTER", "15:00")
 
 
-def parse_goodreturns_html(page: str) -> dict[date, tuple[float, float]]:
-    """Goodreturns 'Gold Rate in India for Last 10 Days' table as {date: (24K, 22K) ₹/g}."""
-    import html as _html
-    import re as _re
-    txt = _html.unescape(_re.sub(r"<[^>]+>", " ", page))
-    txt = _re.sub(r"\s+", " ", txt)
-    i = txt.find("Last 10 Days")
-    if i < 0:
-        return {}
-    out: dict[date, tuple[float, float]] = {}
-    row = _re.compile(r"([A-Z][a-z]{2} \d{2}, \d{4}) ₹\s*([\d,]+)(?: \([^)]*\))? ₹\s*([\d,]+)")
-    for m in row.finditer(txt[i:i + 3000]):
-        try:
-            d = datetime.strptime(m.group(1), "%b %d, %Y").date()
-            p24, p22 = float(m.group(2).replace(",", "")), float(m.group(3).replace(",", ""))
-        except ValueError:
-            continue
-        if is_valid_22k_price(p22) and p24 > p22:
-            out[d] = (p24, p22)
-    return out
-
-
-def fetch_goodreturns() -> dict[date, tuple[float, float]]:
-    resp = requests.get(GOODRETURNS_URL, timeout=30, headers={
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
-    resp.raise_for_status()
-    return parse_goodreturns_html(resp.text)
-
-
-def ibja_ratio(gr: dict[date, tuple[float, float]], rates: dict | None) -> float | None:
-    """
-    Goodreturns 22K / IBJA 22K on the latest day both published. Goodreturns runs ~2-3% above
-    IBJA, so its rate must be scaled before comparing with the IBJA-based 30-day average.
-    """
-    ibja: dict[date, float] = dict((rates or {}).get("chart", {}))
-    ibja.update({d: v[1] for d, v in (rates or {}).get("am", {}).items()})
-    common = sorted(set(gr) & set(ibja))
-    if not common:
-        return None
-    r = gr[common[-1]][1] / ibja[common[-1]]
-    return r if 0.9 < r < 1.15 else None
-
-
-def goodreturns_today(gr: dict[date, tuple[float, float]], today: date,
-                      ratio: float) -> tuple[float, float, tuple[date, float] | None] | None:
-    """Today's Goodreturns rate scaled to IBJA level, in ibja_today()'s shape."""
-    if today not in gr:
-        return None
-    p24, p22 = gr[today]
-    prev_days = sorted(d for d in gr if d < today)
-    prev = (prev_days[-1], round(gr[prev_days[-1]][1] / ratio, 2)) if prev_days else None
-    return round(p24 / ratio, 2), round(p22 / ratio, 2), prev
-
-
-def _past_fallback_time() -> bool:
-    hh, mm = (int(x) for x in FALLBACK_AFTER.split(":"))
+def _past_no_rate_time() -> bool:
+    hh, mm = (int(x) for x in NO_RATE_NOTICE_AFTER.split(":"))
     now = datetime.now(IST)
     return (now.hour, now.minute) >= (hh, mm)
 
@@ -631,7 +663,7 @@ def process_gold_price(
                     f"(holidays). Invest that ₹{sum(amounts[len(st['buys']):]):,} today as well.")
         # Buys confirmed via Telegram (/bought) before this month's first check carry into the new month
         pending = [b for b in st.get("pending_buys", []) if str(b.get("date", ""))[:7] == current_month_str]
-        keep = {k: st[k] for k in ("gr_ratio", "gr_ratio_date") if k in st}
+        keep = {k: st[k] for k in ("am_history", "no_rate_notified") if k in st}
         st = {**keep, "month": current_month_str, "month_high": today_price, "month_low": today_price,
               "start_price": today_price, "buys": pending[:len(amounts)], "alerts_sent": [],
               "price_sum": 0.0, "price_count": 0}
@@ -710,12 +742,8 @@ def process_gold_price(
                     f"otherwise on {_fmt_day(now, d1)}.")
         elif len(buys) < len(amounts):
             b1 = float(buys[0]["price"])
-            lvl = b1 * (1 - below_pct / 100)
-            why = f"{below_pct}% below Buy 1"
-            if avg_level and min(avg_level, b1) > lvl:
-                lvl, why = min(avg_level, b1), (f"{below_avg_pct}% below {AVG_DAYS}-day avg ₹{round(avg):,}, "
-                                                 f"not above Buy 1")
-            plan = (f"Buy 1 done ₹{round(b1):,}/g on {buys[0]['date'][8:10]}/{buys[0]['date'][5:7]}. "
+            lvl, why = next_buy_trigger(buys, avg, below_avg_pct, below_pct)
+            plan =(f"Buy 1 done ₹{round(b1):,}/g on {buys[0]['date'][8:10]}/{buys[0]['date'][5:7]}. "
                     f"Buy 2 of 2 (₹{amounts[1]:,}) — watching every day: buys if 22K ≤ ₹{round(lvl):,}/g "
                     f"({why}); otherwise on {_fmt_day(now, d2)}.")
         else:
@@ -745,9 +773,21 @@ def process_gold_price(
 # Execution Modes
 # ---------------------------------------------------------------------------
 
+def _notify_no_rate(st: dict, today: date, reason: str) -> None:
+    """One Telegram notice per day when there is no official IBJA AM rate — never a guessed price."""
+    logger.warning("No official IBJA AM rate for %s: %s", today, reason)
+    if st.get("no_rate_notified") == today.isoformat():
+        return
+    if send_telegram(f"ℹ️ No official gold rate today ({today:%d %b}) — {reason}.\n"
+                     "No buy decision today (no estimates are used). Checking again next working day; "
+                     "a deadline buy moves to the next day IBJA publishes."):
+        st["no_rate_notified"] = today.isoformat()
+        save_state(st)
+
+
 def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
                     current_date: date | None = None, simulated_avg: float | None = None,
-                    force_fallback: bool = False) -> bool:
+                    force_last_run: bool = False) -> bool:
     """
     Run one single daily check. Returns True on success.
 
@@ -760,70 +800,47 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
 
     p24k: float | None = None
     rate_date: date | None = None
-    rate_source = "IBJA AM"
     avg30: float | None = simulated_avg
     if simulated_price is not None:
         p22k = simulated_price
         logger.info("Using SIMULATED 22K gold price: ₹%.2f/g", p22k)
     else:
         today = current_date or today_ist()
-        last_run = force_fallback or (current_date is None and _past_fallback_time())
-        rates: dict | None = None
+        last_run = force_last_run or (current_date is None and _past_no_rate_time())
         try:
             rates = fetch_ibja_rates(today=today)
         except Exception as exc:
-            if not last_run:
-                if st.get("fail_notified") != today.isoformat() and send_telegram(
-                        f"⚠️ Gold rate check failed ({exc}). Will retry in 30 min."):
-                    st["fail_notified"] = today.isoformat()
-                    save_state(st)
-                raise
-            logger.warning("IBJA failed on the last run (%s) — trying Goodreturns.", exc)
-        found = ibja_today(rates, today) if rates else None
-        if found is None and not last_run:
-            logger.info("IBJA AM rate for %s not published yet — will retry; Goodreturns fallback from %s.",
-                        today, FALLBACK_AFTER)
-            return True
+            if last_run:
+                _notify_no_rate(st, today, f"the IBJA website could not be reached ({exc})")
+            elif st.get("fail_notified") != today.isoformat() and send_telegram(
+                    f"⚠️ Gold rate check failed ({exc}). Will retry in 30 min."):
+                st["fail_notified"] = today.isoformat()
+                save_state(st)
+            raise
+        am_hist = merge_am_history(st, rates, today)
+        found = ibja_today(rates, today)
         if found is None:
-            try:
-                gr = fetch_goodreturns()
-            except Exception as exc:
-                logger.warning("Goodreturns fetch failed: %s", exc)
-                gr = {}
-            ratio = ibja_ratio(gr, rates) or st.get("gr_ratio")
-            found = goodreturns_today(gr, today, ratio) if ratio else None
-            if found is None:
-                logger.error("No gold rate for %s from IBJA or Goodreturns.", today)
-                if st.get("no_rate_notified") != today.isoformat() and send_telegram(
-                        f"⚠️ No gold rate today ({today:%d %b}): IBJA hasn't published and Goodreturns "
-                        "failed. No buy check was done — please check the rate yourself."):
-                    st["no_rate_notified"] = today.isoformat()
-                    save_state(st)
-                return True
-            rate_source = "Goodreturns scaled to IBJA level, IBJA not published"
-            logger.warning("Using Goodreturns for %s (scaled by %.4f to IBJA level).", today, ratio)
-        elif st.get("gr_ratio_date") != today.isoformat():
-            # Remember the Goodreturns/IBJA ratio, for days when the IBJA site is down entirely.
-            try:
-                r = ibja_ratio(fetch_goodreturns(), rates)
-                if r:
-                    st["gr_ratio"], st["gr_ratio_date"] = round(r, 4), today.isoformat()
-            except Exception as exc:
-                logger.info("Goodreturns ratio refresh skipped: %s", exc)
+            if today in rates.get("holidays", ()):
+                _notify_no_rate(st, today, "IBJA market holiday")
+            elif last_run:
+                _notify_no_rate(st, today, "IBJA has not published today's AM rate")
+            else:
+                logger.info("IBJA AM rate for %s not published yet — will retry.", today)
+            return True
         p24k, p22k, prev = found
         rate_date = today
-        avg30 = avg_22k_30d(rates, today) if rates else None
+        avg30 = avg_22k_30d(am_hist, today)
         if avg30 is None:
-            logger.warning("Not enough IBJA history for a %d-day average — only deadline / Buy-1 rules apply.", AVG_DAYS)
+            logger.warning("Fewer than 15 official AM rates in the last %d days — 30-day-average rule "
+                           "skipped today (Buy-1 price rule and deadlines still apply).", AVG_DAYS)
         if prev and st.get("last_check_date") != today.isoformat():
-            # "Yesterday" = previous IBJA publishing day's official rate (not our sampling time)
+            # "Yesterday" = previous IBJA publishing day's official AM rate (not our sampling time)
             st["last_price"], st["last_check_date"] = prev[1], prev[0].isoformat()
-        logger.info("%s %s: 24K ₹%.2f/g | 22K ₹%.2f/g | prev %s | %d-day avg %s",
-                    rate_source, today, p24k, p22k, prev, AVG_DAYS, avg30)
+        logger.info("IBJA AM %s: 24K ₹%.2f/g | 22K ₹%.2f/g | prev AM %s | %d-day AM avg %s (PDF %s)",
+                    today, p24k, p22k, prev, AVG_DAYS, avg30, "ok" if rates.get("pdf_ok") else "missing")
 
     updated_state, messages = process_gold_price(today_price=p22k, state=st, current_date=current_date,
-                                                  price_24k=p24k, rate_date=rate_date, avg_30d=avg30,
-                                                  rate_source=rate_source)
+                                                  price_24k=p24k, rate_date=rate_date, avg_30d=avg30)
 
     print("\n" + "=" * 60)
     print("  GOLD 22K DAILY EVALUATION RESULT")
