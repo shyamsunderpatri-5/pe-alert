@@ -152,7 +152,11 @@ def quote_pe() -> str:
     else:
         lines.append(f"❌ Not in buy zone. Buy zone starts at PE ≤ {buy_pe} ({margin:g}% below median).")
     last = _load_pe_state()
-    if last.get("last_alert_pe"):
+    this_month = str(last.get("last_alert_date", ""))[:7] == ga.today_ist().strftime("%Y-%m")
+    if last.get("last_alert_pe") and not this_month:
+        lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')} "
+                     "(last month — a new month alerts as soon as PE enters the buy zone).")
+    elif last.get("last_alert_pe"):
         nxt = round(float(last["last_alert_pe"]) * (1 - float(cfg["cooldown"].get("deeper_dip_pct", 1.5)) / 100), 2)
         lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')} "
                      f"(next alert this month only if PE ≤ {nxt}).")
