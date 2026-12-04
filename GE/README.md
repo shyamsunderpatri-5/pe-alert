@@ -164,7 +164,9 @@ python gold_alert.py --check-now
 `~/data/market_watch.jsonl`: the Khazana Jewellery 22K/24K rate (public page
 `khazanajewellery.com/gold-rate.html`, GST included), the live XAU/USD-INR price and the shop rate it
 implies (spot 22K × 1.15 import duty × 1.03 GST), the official India rate (latest IBJA AM/PM, home page only)
-and that rate + 3% GST, the gaps between Khazana and both, and the GOLDBEES ETF price.
+and that rate + 3% GST, the India retail rate most sites quote (Goodreturns city page, `RETAIL_CITY`,
+default hyderabad — it matched Khazana exactly on 4 Dec 2026), the gaps between Khazana and each, and
+the GOLDBEES ETF price.
 It sends **no** Telegram messages; it collects data to learn when Khazana changes its rate.
 
 - Report: `python market_watch.py --report [--days 7]` (rate changes with times, change hours, gap stats).

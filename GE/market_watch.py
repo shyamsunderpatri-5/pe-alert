@@ -6,6 +6,8 @@ Every 15 minutes (cron), record one row of:
   - the live international price (XAU USD/oz, USD-INR) and the Khazana rate it implies
     (spot 22K × import duty × GST)
   - the official India rate (latest IBJA AM/PM, home page only) and that rate + GST
+  - the India retail market rate most sites quote (Goodreturns city page, GST incl.), which
+    matched Khazana exactly on 4 Dec 2026 — the log shows which of the two changes first
   - the GOLDBEES ETF price (NSE)
 Rows are appended to a JSON-lines file. Nothing is sent to Telegram: after a week, `--report`
 shows when Khazana changes its rate and how far it lags the live market, to design the strategy.
@@ -33,6 +35,8 @@ import gold_alert as ga
 logger = logging.getLogger("market_watch")
 
 KHAZANA_URL = os.getenv("KHAZANA_URL", "https://www.khazanajewellery.com/gold-rate.html")
+RETAIL_CITY = os.getenv("RETAIL_CITY", "hyderabad")
+RETAIL_URL = f"https://www.goodreturns.in/gold-rates/{RETAIL_CITY}.html"
 GOLDBEES_URL = "https://query1.finance.yahoo.com/v8/finance/chart/GOLDBEES.NS"
 WATCH_FILE = Path(os.getenv("MARKET_WATCH_FILE", str(Path(__file__).resolve().parent / "market_watch.jsonl")))
 IMPORT_DUTY_PCT = float(os.getenv("IMPORT_DUTY_PCT", "15.0"))
@@ -59,6 +63,26 @@ def fetch_khazana() -> dict[str, float]:
     resp = requests.get(KHAZANA_URL, timeout=30, headers=_UA)
     resp.raise_for_status()
     return parse_khazana_html(resp.text)
+
+
+def parse_retail_html(page: str) -> dict[str, float]:
+    """Goodreturns city page: <... id="22K-price" ...>&#x20b9;11,655 -> {'22k': 11655.0, '24k': ...}."""
+    out: dict[str, float] = {}
+    for kt in ("22", "24"):
+        m = re.search(rf'id="{kt}K-price"[^>]*>\s*(?:&#x?[0-9a-fA-F]+;|₹|Rs\.?)?\s*([\d,]+(?:\.\d+)?)', page)
+        if m:
+            v = float(m.group(1).replace(",", ""))
+            if 1000 <= v <= 100000:
+                out[f"{kt}k"] = v
+    if "22k" not in out:
+        raise ValueError("retail 22K rate not found on the page (layout changed?)")
+    return out
+
+
+def fetch_retail() -> dict[str, float]:
+    resp = requests.get(RETAIL_URL, timeout=30, headers=_UA)
+    resp.raise_for_status()
+    return parse_retail_html(resp.text)
 
 
 def parse_goldbees_json(data: dict) -> dict:
@@ -128,6 +152,11 @@ def observe(now: datetime | None = None) -> dict:
     except Exception as exc:
         row["ibja_err"] = str(exc)[:200]
     try:
+        rt = fetch_retail()
+        row["retail_22k"], row["retail_24k"] = rt["22k"], rt.get("24k")
+    except Exception as exc:
+        row["retail_err"] = str(exc)[:200]
+    try:
         gb = fetch_goldbees()
         row["goldbees"], row["goldbees_time"] = gb["price"], gb["time"]
     except Exception as exc:
@@ -135,6 +164,8 @@ def observe(now: datetime | None = None) -> dict:
     if row.get("khazana_22k") and row.get("implied_22k"):
         # + = Khazana above the live market estimate, - = Khazana below (cheaper than "fair")
         row["gap_pct"] = round((row["khazana_22k"] / row["implied_22k"] - 1) * 100, 2)
+    if row.get("khazana_22k") and row.get("retail_22k"):
+        row["gap_retail_pct"] = round((row["khazana_22k"] / row["retail_22k"] - 1) * 100, 2)
     if row.get("khazana_22k") and row.get("ibja_22k_gst"):
         row["gap_ibja_pct"] = round((row["khazana_22k"] / row["ibja_22k_gst"] - 1) * 100, 2)
     return row
@@ -159,6 +190,18 @@ def load_rows(path: Path = WATCH_FILE) -> list[dict]:
 
 
 # ---------------------------------------------------------------- report
+def _changes(rows: list[dict], key: str) -> list[tuple[str, float, float]]:
+    out, last = [], None
+    for r in rows:
+        v = r.get(key)
+        if v is None:
+            continue
+        if last is not None and v != last:
+            out.append((r["ts"], last, v))
+        last = v
+    return out
+
+
 def report(rows: list[dict], days: int = 7, now: datetime | None = None) -> str:
     now = now or datetime.now(ga.IST)
     since = now - timedelta(days=days)
@@ -167,21 +210,15 @@ def report(rows: list[dict], days: int = 7, now: datetime | None = None) -> str:
         return "No observations yet."
     lines = [f"📒 Market watch — {len(rows)} checks since {since:%d %b %H:%M}"]
 
-    # Khazana rate changes (first check showing a new rate; true change is within the 15 min before)
-    changes, last = [], None
-    for r in rows:
-        k = r.get("khazana_22k")
-        if k is None:
-            continue
-        if last is not None and k != last[1]:
-            changes.append((r["ts"], last[1], k, r.get("gap_pct")))
-        last = (r["ts"], k)
-    lines.append(f"\n🏪 Khazana 22K changed {len(changes)} times:")
-    for ts, a, b, gap in changes:
-        lines.append(f"  {ts[5:16].replace('T', ' ')}  ₹{a:,.0f} → ₹{b:,.0f} ({(b / a - 1) * 100:+.2f}%)")
-    hours = Counter(datetime.fromisoformat(ts).hour for ts, *_ in changes)
-    if hours:
-        lines.append("  Change hours (IST): " + ", ".join(f"{h:02d}:00×{n}" for h, n in sorted(hours.items())))
+    # Rate changes (first check showing a new rate; the true change is within the 15 min before)
+    for key, label in (("khazana_22k", "🏪 Khazana"), ("retail_22k", "🌐 India retail (Goodreturns)")):
+        changes = _changes(rows, key)
+        lines.append(f"\n{label} 22K changed {len(changes)} times:")
+        for ts, a, b in changes:
+            lines.append(f"  {ts[5:16].replace('T', ' ')}  ₹{a:,.0f} → ₹{b:,.0f} ({(b / a - 1) * 100:+.2f}%)")
+        hours = Counter(datetime.fromisoformat(ts).hour for ts, *_ in changes)
+        if hours:
+            lines.append("  Change hours (IST): " + ", ".join(f"{h:02d}:00×{n}" for h, n in sorted(hours.items())))
 
     gaps = [r["gap_pct"] for r in rows if r.get("gap_pct") is not None]
     if gaps:
@@ -189,11 +226,16 @@ def report(rows: list[dict], days: int = 7, now: datetime | None = None) -> str:
                      f"median {statistics.median(gaps):+.2f}%, min {min(gaps):+.2f}%, max {max(gaps):+.2f}%")
         cheap = [r for r in rows if r.get("gap_pct") is not None and r["gap_pct"] <= -1.0]
         lines.append(f"  Checks where Khazana was ≥1% below the market (pay-now chances): {len(cheap)}")
+    gr = [r["gap_retail_pct"] for r in rows if r.get("gap_retail_pct") is not None]
+    if gr:
+        same = sum(1 for g in gr if g == 0)
+        lines.append(f"📏 Khazana vs India retail rate: same in {same} of {len(gr)} checks, "
+                     f"min {min(gr):+.2f}%, max {max(gr):+.2f}%")
     gi = [r["gap_ibja_pct"] for r in rows if r.get("gap_ibja_pct") is not None]
     if gi:
         lines.append(f"📏 Khazana vs latest IBJA rate + {GST_PCT:g}% GST: median {statistics.median(gi):+.2f}%, "
                      f"min {min(gi):+.2f}%, max {max(gi):+.2f}%")
-    errs = {k: sum(1 for r in rows if k in r) for k in ("khazana_err", "spot_err", "ibja_err", "goldbees_err")}
+    errs = {k: sum(1 for r in rows if k in r) for k in ("khazana_err", "retail_err", "spot_err", "ibja_err", "goldbees_err")}
     if any(errs.values()):
         lines.append("\n⚠️ Failed fetches: " + ", ".join(f"{k[:-4]} {v}" for k, v in errs.items() if v))
     return "\n".join(lines)

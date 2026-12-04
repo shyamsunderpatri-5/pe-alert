@@ -34,6 +34,19 @@ class TestKhazanaParser:
             mw.parse_khazana_html("GOLD - 22KT: ₹11.00/gm")
 
 
+RETAIL_PAGE = ('<span id="24K-price" class="x">&#x20b9;12,715</span> '
+               '<span id="22K-price">&#x20b9;11,655</span><span id="18K-price">&#x20b9;9,536</span>')
+
+
+class TestRetail:
+    def test_parse(self):
+        assert mw.parse_retail_html(RETAIL_PAGE) == {"22k": 11655.0, "24k": 12715.0}
+
+    def test_missing(self):
+        with pytest.raises(ValueError):
+            mw.parse_retail_html("<html></html>")
+
+
 class TestGoldbees:
     def test_parse(self):
         gb = mw.parse_goldbees_json(YAHOO)
@@ -68,8 +81,10 @@ class TestObserve:
         monkeypatch.setattr(mw, "fetch_goldbees", lambda: {"price": 102.56, "prev_close": 102.42, "time": None})
         monkeypatch.setattr(mw, "fetch_ibja_latest", lambda today=None: {
             "date": "2026-12-04", "session": "PM", "22k": 11518.4, "24k": 12574.7})
+        monkeypatch.setattr(mw, "fetch_retail", lambda: {"22k": 11655.0, "24k": 12715.0})
         r = mw.observe(datetime(2026, 12, 4, 20, 12, tzinfo=ga.IST))
         assert r["ibja_session"] == "PM" and r["ibja_22k_gst"] == round(11518.4 * 1.03, 2)
+        assert r["retail_22k"] == 11655.0 and r["gap_retail_pct"] == 0.0
         assert r["gap_ibja_pct"] == round((11655 / (11518.4 * 1.03) - 1) * 100, 2)
         assert r["ts"] == "2026-12-04T20:12+05:30"
         assert r["khazana_22k"] == 11655.0 and r["goldbees"] == 102.56
@@ -84,6 +99,7 @@ class TestObserve:
         monkeypatch.setattr(ga, "fetch_usd_inr_rate", lambda: 93.0)
         monkeypatch.setattr(mw, "fetch_goldbees", boom)
         monkeypatch.setattr(mw, "fetch_ibja_latest", lambda today=None: boom())
+        monkeypatch.setattr(mw, "fetch_retail", boom)
         r = mw.observe()
         assert "khazana_22k" not in r and "gap_pct" not in r
         assert r["khazana_err"] == "down" and r["goldbees_err"] == "down" and r["xau"] == 3700.0
@@ -99,13 +115,18 @@ class TestObserve:
 class TestReport:
     def test_changes_and_gaps(self):
         rows = [
-            {"ts": "2026-12-04T10:45+05:30", "khazana_22k": 11910.0, "gap_pct": 0.5},
-            {"ts": "2026-12-04T12:30+05:30", "khazana_22k": 11800.0, "gap_pct": 0.1},
-            {"ts": "2026-12-04T20:00+05:30", "khazana_22k": 11655.0, "gap_pct": -3.9},
+            {"ts": "2026-12-04T10:45+05:30", "khazana_22k": 11910.0, "retail_22k": 11910.0, "gap_pct": 0.5,
+             "gap_retail_pct": 0.0},
+            {"ts": "2026-12-04T12:30+05:30", "khazana_22k": 11800.0, "retail_22k": 11910.0, "gap_pct": 0.1,
+             "gap_retail_pct": -0.92},
+            {"ts": "2026-12-04T20:00+05:30", "khazana_22k": 11655.0, "retail_22k": 11655.0, "gap_pct": -3.9,
+             "gap_retail_pct": 0.0},
             {"ts": "2026-12-04T20:15+05:30", "khazana_err": "x"},
         ]
         out = mw.report(rows, now=datetime(2026, 12, 5, 9, 0, tzinfo=ga.IST))
-        assert "changed 2 times" in out
+        assert "Khazana 22K changed 2 times" in out
+        assert "Goodreturns) 22K changed 1 times" in out
+        assert "same in 2 of 3 checks" in out
         assert "12-04 12:30  ₹11,910 → ₹11,800" in out
         assert "≥1% below the market (pay-now chances): 1" in out
         assert "khazana 1" in out
