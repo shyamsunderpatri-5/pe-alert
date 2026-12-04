@@ -444,18 +444,49 @@ def _past_no_rate_time() -> bool:
 
 
 def format_price_block(p22: float, p24: float | None, rate_date: date | None,
-                       shop_accounts: list[int] | None = None, rate_source: str = "IBJA AM") -> str:
-    """Indian price lines + grams of 22K each shop account amount reserves at today's rate."""
+                       shop_accounts: list[int] | None = None, rate_source: str = "IBJA AM",
+                       market: dict | None = None) -> str:
+    """
+    Indian price lines + grams of 22K each shop account amount reserves at today's rate.
+    market (optional, live extras): {"khazana_22k": float, "goldbees": {"price", "prev_close", "time"}}.
+    With a Khazana rate, grams are computed at Khazana's actual rate (GST included).
+    """
     accounts = SHOP_ACCOUNTS if shop_accounts is None else shop_accounts
+    market = market or {}
     when = f" ({rate_source}, {rate_date.strftime('%d %b %Y')})" if rate_date else ""
     line24 = f" | 24K ₹{round(p24):,}/g" if p24 else ""
     lines = [f"💰 India rate{when}: 22K ₹{round(p22):,}/g{line24}"]
-    if accounts and p22 > 0:
-        each = " · ".join(f"₹{a:,} → {a / p22:.3f} g" for a in accounts)
+    shop = market.get("khazana_22k")
+    shop_rate = shop if shop and shop > 0 else p22
+    if shop:
+        lines.append(f"🏪 Khazana app now: 22K ₹{shop:,.0f}/g (GST incl.)")
+    if accounts and shop_rate > 0:
+        each = " · ".join(f"₹{a:,} → {a / shop_rate:.3f} g" for a in accounts)
         total = sum(accounts)
-        lines.append(f"🏪 Shop (22K): {each}" + (f" · total ₹{total:,} → {total / p22:.3f} g" if len(accounts) > 1 else ""))
-    lines.append("📈 Gold ETF: buy before 3:30 PM today. Shop rate may be slightly above IBJA; GST extra.")
+        lines.append(f"🏪 Shop (22K): {each}"
+                     + (f" · total ₹{total:,} → {total / shop_rate:.3f} g" if len(accounts) > 1 else ""))
+    gb = market.get("goldbees")
+    if gb and gb.get("price"):
+        chg = f" ({(gb['price'] / gb['prev_close'] - 1) * 100:+.1f}% vs prev close)" if gb.get("prev_close") else ""
+        lines.append(f"📈 GOLDBEES ₹{gb['price']:,.2f}{chg} — ETF: buy before 3:30 PM today.")
+    else:
+        lines.append("📈 Gold ETF: buy before 3:30 PM today. Shop rate may be slightly above IBJA; GST extra.")
     return "\n".join(lines)
+
+
+def fetch_market_extras() -> dict:
+    """Live Khazana 22K rate and GOLDBEES quote for messages; a failing source is just left out."""
+    import market_watch as mw  # lazy: market_watch imports this module
+    out: dict = {}
+    try:
+        out["khazana_22k"] = mw.fetch_khazana()["22k"]
+    except Exception as exc:
+        logger.warning("Khazana rate unavailable: %s", exc)
+    try:
+        out["goldbees"] = mw.fetch_goldbees()
+    except Exception as exc:
+        logger.warning("GOLDBEES quote unavailable: %s", exc)
+    return out
 
 
 def get_live_gold_price(
@@ -607,6 +638,7 @@ def process_gold_price(
     buy1_deadline: int | None = None,
     buy2_deadline: int | None = None,
     buy2_below_buy1_pct: float | None = None,
+    market: dict | None = None,                    # live Khazana / GOLDBEES extras for the price block
 ) -> tuple[dict, list[str]]:
     """
     Pure evaluation of one day's 22K price for the two-buy monthly plan.
@@ -766,7 +798,7 @@ def process_gold_price(
     st["alerts_sent"] = sorted(alerts_sent)
 
     block_amounts = shop_accounts if shop_accounts is not None else amounts[:1]
-    block = format_price_block(today_price, price_24k, rate_date, block_amounts, rate_source)
+    block = format_price_block(today_price, price_24k, rate_date, block_amounts, rate_source, market)
     messages = [m if m.startswith("Gold month over") else f"{m}\n\n{block}" for m in messages]
     return st, messages
 
@@ -843,8 +875,10 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
         logger.info("IBJA AM %s: 24K ₹%.2f/g | 22K ₹%.2f/g | prev AM %s | %d-day AM avg %s (PDF %s)",
                     today, p24k, p22k, prev, AVG_DAYS, avg30, "ok" if rates.get("pdf_ok") else "missing")
 
+    market = fetch_market_extras() if simulated_price is None else None
     updated_state, messages = process_gold_price(today_price=p22k, state=st, current_date=current_date,
-                                                  price_24k=p24k, rate_date=rate_date, avg_30d=avg30)
+                                                  price_24k=p24k, rate_date=rate_date, avg_30d=avg30,
+                                                  market=market)
 
     print("\n" + "=" * 60)
     print("  GOLD 22K DAILY EVALUATION RESULT")

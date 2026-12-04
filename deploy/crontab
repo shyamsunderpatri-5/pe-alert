@@ -14,6 +14,10 @@ SHELL=/bin/bash
 # Telegram commands (/gold, /pe, /bought, /skip, /status): listens all the time, replies in seconds
 * * * * * "$HOME/app/deploy/run.sh" bot
 
+# Market watch (observation week from 4 Dec 2026): Khazana rate + live gold + GOLDBEES every 15 min,
+# all day, logged to ~/data/market_watch.jsonl. No Telegram messages. Report: GE/market_watch.py --report
+*/15 * * * * "$HOME/app/deploy/run.sh" watch
+
 # PE: 9:30 PM Mon-Fri, after NSE publishes the day's closing PE
 30 21 * * 1-5 "$HOME/app/deploy/run.sh" pe
 

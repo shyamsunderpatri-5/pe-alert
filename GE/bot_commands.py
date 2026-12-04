@@ -51,11 +51,15 @@ def _pct_vs(p: float, ref: float) -> str:
     return f"{abs(d):.1f}% {'below' if d < 0 else 'above'}"
 
 
-def quote_gold(today: date, st: dict, rates: dict | None = None) -> str:
+def quote_gold(today: date, st: dict, rates: dict | None = None, market: dict | None = None) -> str:
     """
     Read-only gold snapshot from official IBJA rates only — no estimates. Trigger prices come from
-    ga.next_buy_trigger, the same function the daily alert uses.
+    ga.next_buy_trigger, the same function the daily alert uses. A live call (rates not given) also
+    shows the Khazana app rate and the GOLDBEES quote when those sites answer.
     """
+    if market is None and rates is None:
+        market = ga.fetch_market_extras()
+    market = market or {}
     if rates is None:
         try:
             rates = ga.fetch_ibja_rates(retries=1, today=today)
@@ -79,6 +83,13 @@ def quote_gold(today: date, st: dict, rates: dict | None = None) -> str:
         if am:
             d = max(am)
             lines.append(f"Latest official IBJA AM ({d:%d %b}): 22K ₹{am[d][1]:,.2f}/g | 24K ₹{am[d][0]:,.2f}/g")
+
+    if market.get("khazana_22k"):
+        lines.append(f"🏪 Khazana app now: 22K ₹{market['khazana_22k']:,.0f}/g (GST incl.)")
+    gb = market.get("goldbees")
+    if gb and gb.get("price"):
+        chg = f" ({(gb['price'] / gb['prev_close'] - 1) * 100:+.1f}% vs prev close)" if gb.get("prev_close") else ""
+        lines.append(f"📈 GOLDBEES ₹{gb['price']:,.2f}{chg}")
 
     avg = ga.avg_22k_30d(am_hist, today)
     month = today.strftime("%Y-%m")

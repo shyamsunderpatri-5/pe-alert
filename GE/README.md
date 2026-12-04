@@ -155,3 +155,18 @@ python gold_alert.py --check-now
 - **Month Summary (sent on the 1st of the next month):**
   > Gold month over: November 2026. High ₹11,250/g, Low ₹10,950/g. First buy alert sent at ₹10,950/g.
 
+
+---
+
+## 🔭 Market Watch (Khazana + live gold + GOLDBEES)
+
+`market_watch.py` runs every 15 minutes from cron (`run.sh watch`) and appends one row to
+`~/data/market_watch.jsonl`: the Khazana Jewellery 22K/24K rate (public page
+`khazanajewellery.com/gold-rate.html`, GST included), the live XAU/USD-INR price and the shop rate it
+implies (spot 22K × 1.15 import duty × 1.03 GST), the official India rate (latest IBJA AM/PM, home page only)
+and that rate + 3% GST, the gaps between Khazana and both, and the GOLDBEES ETF price.
+It sends **no** Telegram messages; it collects data to learn when Khazana changes its rate.
+
+- Report: `python market_watch.py --report [--days 7]` (rate changes with times, change hours, gap stats).
+- The daily gold alert and the `/gold` bot reply also show the live Khazana rate (grams per shop
+  payment are computed at Khazana's rate) and the GOLDBEES quote. If either site is down, that line is left out.
