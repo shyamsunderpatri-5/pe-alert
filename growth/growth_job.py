@@ -320,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--accuracy", action="store_true")
     ap.add_argument("--history-quarters", type=int, help="deeper filing history (backtest preparation)")
     ap.add_argument("--price-days-in", type=int, help="deeper NSE price backfill (backtest preparation)")
+    ap.add_argument("--price-days-us", type=int, help="US price backfill days (Massive: 5 calls/min)")
     ap.add_argument("--bt-start-in", type=int, help="first backtest year for India")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-7s  %(name)s  %(message)s")
@@ -330,6 +331,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg["limits"]["history_quarters"] = a.history_quarters
     if a.price_days_in:
         cfg["limits"]["price_backfill_days_in"] = a.price_days_in
+    if a.price_days_us:
+        cfg["limits"]["price_backfill_days_us"] = a.price_days_us
     if a.bt_start_in:
         cfg["backtest"]["start_year_in"] = a.bt_start_in
     today = now_ist().date()
