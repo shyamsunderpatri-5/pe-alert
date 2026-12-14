@@ -14,7 +14,11 @@ OLD=$(git rev-parse HEAD); NEW=$(git rev-parse origin/main)
 echo "$(date '+%F %T') deploying ${NEW:0:7} (was ${OLD:0:7})" >> "$LOG"
 git reset -q --hard "$NEW"
 SUBJ=$(git log -1 --format=%s)
-"$PY" -m pip install -q -r requirements.txt -r GE/requirements.txt >> "$LOG" 2>&1
+# New requirements are installed on every deploy. If that fails, the tests below fail on the missing
+# import and the update is rolled back.
+if ! "$PY" -m pip install -q -r requirements.txt -r GE/requirements.txt >> "$LOG" 2>&1; then
+  echo "$(date '+%F %T') pip install FAILED for ${NEW:0:7}" >> "$LOG"
+fi
 if "$PY" -m pytest -q tests >> "$LOG" 2>&1; then
   crontab deploy/crontab
   "$PY" deploy/notify.py "✅ Server updated to ${NEW:0:7}: $SUBJ" >> "$LOG" 2>&1

@@ -4,3 +4,4 @@ pyyaml>=6.0,<7
 python-dotenv>=1.0,<2
 pytest>=7
 pypdf>=4,<6
+beautifulsoup4>=4.12,<5

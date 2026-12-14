@@ -18,6 +18,15 @@ SHELL=/bin/bash
 # all day, logged to ~/data/market_watch.jsonl. No Telegram messages. Report: GE/market_watch.py --report
 */15 * * * * "$HOME/app/deploy/run.sh" watch
 
+# IPO analysis: every 15 min, 8:45 AM-11:45 PM Mon-Fri. The job checks the NSE holiday calendar and only sends
+# alerts that are due (new IPO 6 PM, bidding update 4 PM, final verdict 2:30 PM, last call 4:15 PM, allotment 6 PM,
+# listing pre-open 9 AM, listing result 6:30 PM, weekly summary, monthly calibration proposal). Times: ipo/ipo_config.yaml
+45 8 * * 1-5 "$HOME/app/deploy/run.sh" ipo
+*/15 9-23 * * 1-5 "$HOME/app/deploy/run.sh" ipo
+# IPO night job (no messages): parse each new IPO's RHP PDF once, build the monthly calibration proposal.
+# Daytime runs never parse PDFs. gold/PE/IPO share /tmp/jobs.lock, so they never run at the same time.
+30 1 * * * "$HOME/app/deploy/run.sh" ipo-night
+
 # PE: 9:30 PM Mon-Fri, after NSE publishes the day's closing PE
 30 21 * * 1-5 "$HOME/app/deploy/run.sh" pe
 

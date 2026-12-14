@@ -121,8 +121,9 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 # Telegram messaging
 # ---------------------------------------------------------------------------
 
-def send_telegram(text: str, token: str | None = None, chat_id: str | None = None) -> bool:
-    """Send a plain text message via Telegram Bot API."""
+def send_telegram(text: str, token: str | None = None, chat_id: str | None = None,
+                  parse_mode: str | None = None) -> bool:
+    """Send a message via Telegram Bot API (plain text unless parse_mode, e.g. "HTML", is given)."""
     bot_token = token or TELEGRAM_BOT_TOKEN
     target_chat = chat_id or TELEGRAM_CHAT_ID
 
@@ -136,6 +137,9 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
         "chat_id": str(target_chat),
         "text": text,
     }
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+        payload["disable_web_page_preview"] = True
     try:
         resp = requests.post(url, json=payload, timeout=20)
         resp.raise_for_status()

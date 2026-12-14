@@ -7,10 +7,18 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "GE"))
+sys.path.insert(0, str(ROOT))
 
 import gold_alert as ga  # noqa: E402
+import ipo.config  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def _no_live_market_extras(monkeypatch):
     monkeypatch.setattr(ga, "fetch_market_extras", lambda: {})
+
+
+@pytest.fixture(autouse=True)
+def _ipo_data_dir(monkeypatch, tmp_path):
+    """IPO state/cache never touch the real data dir in tests."""
+    monkeypatch.setattr(ipo.config, "DATA_DIR", tmp_path / "ipo_data")

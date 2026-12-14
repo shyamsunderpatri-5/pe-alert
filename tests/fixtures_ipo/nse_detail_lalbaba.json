@@ -1,0 +1,288 @@
+{
+ "companyName": "LALBABA",
+ "bidDetails": [
+  {
+   "category": "Qualified Institutional Buyers(QIBs)",
+   "noOfSharesOffered": "4835002",
+   "noOfTime": "77.51463804978778",
+   "noOfsharesBid": "374783430",
+   "srNo": "1"
+  },
+  {
+   "category": "Foreign Institutional Investors(FIIs)",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "70031080",
+   "srNo": "1(a)"
+  },
+  {
+   "category": "Domestic Financial Institutions(Banks/ Financial Institutions(FIs)/ Insurance Companies)",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "228124715",
+   "srNo": "1(b)"
+  },
+  {
+   "category": "Mutual funds",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "12571230",
+   "srNo": "1(c)"
+  },
+  {
+   "category": "Others",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "64056405",
+   "srNo": "1(d)"
+  },
+  {
+   "category": "Non Institutional Investors",
+   "noOfSharesOffered": "3626250",
+   "noOfTime": "49.120194415718714",
+   "noOfsharesBid": "178122105",
+   "srNo": "2"
+  },
+  {
+   "category": "Non Institutional Investors(Bid amount of more than Ten Lakh Rupees)",
+   "noOfSharesOffered": "2417500",
+   "noOfTime": "54.42064943123061",
+   "noOfsharesBid": "131561920",
+   "srNo": "2.1"
+  },
+  {
+   "category": "Corporates",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "1545285",
+   "srNo": "2.1(a)"
+  },
+  {
+   "category": "Individuals(Other than RIIs)",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "126084770",
+   "srNo": "2.1(b)"
+  },
+  {
+   "category": "Others",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "3931865",
+   "srNo": "2.1(c)"
+  },
+  {
+   "category": "Non Institutional Investors(Bid amount of more than Two Lakh Rupees upto Ten Lakh Rupees)",
+   "noOfSharesOffered": "1208750",
+   "noOfTime": "38.519284384694934",
+   "noOfsharesBid": "46560185",
+   "srNo": "2.2"
+  },
+  {
+   "category": "Corporates",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "143675",
+   "srNo": "2.2(a)"
+  },
+  {
+   "category": "Individuals(Other than RIIs)",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "45085915",
+   "srNo": "2.2(b)"
+  },
+  {
+   "category": "Others",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "1330595",
+   "srNo": "2.2(c)"
+  },
+  {
+   "category": "Retail Individual Investors(RIIs)",
+   "noOfSharesOffered": "8461250",
+   "noOfTime": "11.977406411582214",
+   "noOfsharesBid": "101343830",
+   "srNo": "3"
+  },
+  {
+   "category": "Cut Off",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "87615990",
+   "srNo": "3(a)"
+  },
+  {
+   "category": "Price bids",
+   "noOfSharesOffered": "",
+   "noOfTime": "",
+   "noOfsharesBid": "13727840",
+   "srNo": "3(b)"
+  },
+  {
+   "category": "Total",
+   "noOfSharesOffered": "1.6922502E7",
+   "noOfTime": "38.66150318670372",
+   "noOfsharesBid": "6.54249365E8",
+   "srNo": null
+  }
+ ],
+ "issueInfo": {
+  "dataList": [
+   {
+    "title": "Lalbaba Engineering Limited",
+    "value": ""
+   },
+   {
+    "title": null,
+    "value": "\"*As per SEBI circular no SEBI/HO/CFD/DIL2/CIR/P/2019/76 dated 28 June 28 2019 all are requested to comply with the provisions of the aforementioned circular which states as below: Intermediaries shall retain physical application forms submitted by retail individual investors with UPI as a payment mechanism, for a period of six months and thereafter forward the same to the issuer/ Registrar to Issue. However in case of Electronic forms printouts of such applications need not be retained or sent to the issuer. Intermediaries shall at all times maintain the electronic records relating to such forms for a minimum period of three years.\""
+   },
+   {
+    "title": "Symbol",
+    "value": "LALBABA"
+   },
+   {
+    "title": "Issue Period",
+    "value": "10-Dec-2026 to 14-Dec-2026"
+   },
+   {
+    "title": "Cut-off time for UPI Mandate Confirmation",
+    "value": "\"14-Dec-2026 (upto 5:00 PM) The new cut-off time for UPI mandate acceptance is 05:00 PM on last day of IPO bidding. Further bids with confirmed status of mandate amount blocked (RC100) shall be considered as valid applications and hence, investors are advised to submit their UPI applications in IPO well in advance to avoid any last minute technical/systemic constraints that may hamper their ability to participate in IPOs by successfully accepting the mandate.\""
+   },
+   {
+    "title": "Issue Size",
+    "value": "\"Initial Public Offering comprising of Fresh Issue aggregating up to Rs. 6,800 million and Offer for Sale aggregating upto Rs. 2,870 million. (Including Anchor allocation portion of 68,74,405 Equity Shares)\""
+   },
+   {
+    "title": "Issue Type",
+    "value": "Book Building"
+   },
+   {
+    "title": "Price Range",
+    "value": "Rs. 400 to Rs. 422 per Equity Shares"
+   },
+   {
+    "title": "Discount",
+    "value": "NA"
+   },
+   {
+    "title": "Face Value",
+    "value": "Rs. 5 per Equity Share"
+   },
+   {
+    "title": "Tick Size",
+    "value": "Re. 1"
+   },
+   {
+    "title": "Bid Lot",
+    "value": "35 Equity Shares and in multiples thereof"
+   },
+   {
+    "title": "Minimum Order Quantity",
+    "value": "35 Equity Shares"
+   },
+   {
+    "title": "Maximum Subscription Amount for Retail Investor",
+    "value": "\"Rs. 2,00,000\""
+   },
+   {
+    "title": "Maximum Bid Quantity for QIB Investors",
+    "value": "\"1,69,22,500 Equity Shares in multiple of 35 Equity Shares\""
+   },
+   {
+    "title": "Maximum Bid Quantity for NIB Investors",
+    "value": "\"1,20,87,495 Equity Shares in multiple of 35 Equity Shares\""
+   },
+   {
+    "title": "IPO Market Timings",
+    "value": "10.00 a.m. to 5.00 p.m."
+   },
+   {
+    "title": "Book Running Lead Managers",
+    "value": "\"IIFL Capital Services Limited, Motilal Oswal Investment Advisors Limited, Nuvama Wealth Management Limited\""
+   },
+   {
+    "title": "Sponsor Bank",
+    "value": "Axis Bank Limited and ICICI Bank Limited"
+   },
+   {
+    "title": "Categories",
+    "value": "\"FI, IC, MF, FII, OTH, CO, IND, and NOH\""
+   },
+   {
+    "title": "Sub-Categories applicable for UPI",
+    "value": "IND (upto Rs. 5 Lakhs)"
+   },
+   {
+    "title": "Name of the Registrar",
+    "value": "MUFG Intime India Private Limited"
+   },
+   {
+    "title": "Address of the Registrar",
+    "value": "\"C 101, 1st Floor, Embassy 247, LBS Marg, Vikhroli (West), Mumbai 400 083, Maharashtra, India \""
+   },
+   {
+    "title": "Contact person name number and Email id",
+    "value": "\"Shanti Gopalkrishnan, +91 8108114949 , lalbabaengineering.ipo@in.mpms.mufg.com \""
+   },
+   {
+    "title": "e-form link",
+    "value": "https://bidcollection.nseindia.com/asba/"
+   },
+   {
+    "title": "Branches of Self Certified Syndicate Banks (SCSBs) where syndicate / sub syndicate member to submit ASBA form",
+    "value": "<a href=http://www.sebi.gov.in/sebiweb/other/OtherAction.do?doRecognisedFpi=yes&intmId=35 target=new>SCSB List</a>"
+   },
+   {
+    "title": "Ratios / Basis of Issue Price",
+    "value": "https://nsearchives.nseindia.com/content/ipo/RATIOS_LALBABA.zip"
+   },
+   {
+    "title": "Red Herring Prospectus",
+    "value": "https://nsearchives.nseindia.com/content/ipo/RHP_LALBABA.zip"
+   },
+   {
+    "title": "Bidding Centers",
+    "value": "https://nsearchives.nseindia.com/content/ipo/BIDDING_CENTERS_LALBABA.zip"
+   },
+   {
+    "title": "Sample Application Forms",
+    "value": "https://nsearchives.nseindia.com/content/ipo/FORMS_LALBABA.zip"
+   },
+   {
+    "title": "Security Parameters (Pre Anchor)",
+    "value": "https://nsearchives.nseindia.com/content/ipo/PREANCHOR_PARAMETERS_LALBABA.zip"
+   },
+   {
+    "title": "Security Parameters (Post Anchor)",
+    "value": "https://nsearchives.nseindia.com/content/ipo/POSTANCHOR_PARAMETERS_LALBABA.zip"
+   },
+   {
+    "title": "Anchor Allocation Report",
+    "value": "https://nsearchives.nseindia.com/content/ipo/ANCHOR_LALBABA.zip"
+   },
+   {
+    "title": "Processing of ASBA Applications",
+    "value": "<a href=https://archives.nseindia.com/content/circulars/IPO53197.pdf target=new>NSE Circular on ASBA Application Processing</a>"
+   },
+   {
+    "title": "Remark",
+    "value": "\"The dedicated window provided for bid modification (modification of selected fields viz. DP ID/Client ID or Pan ID, Bank code and Location code) on T+1 day (T being last day of bidding) shall not be available now. The bid modification of selected fields shall be allowed during bidding period of IPO only.\""
+   },
+   {
+    "title": "List of mobile applications accepting UPI as Payment Option",
+    "value": "<a href=https://www.sebi.gov.in/sebiweb/other/OtherAction.do?doRecognisedFpi=yes&intmId=43 target=new>Mobile APP for UPI</a>"
+   },
+   {
+    "title": "Video link  for UPI based ASBA process",
+    "value": "<a href=https://youtu.be/UJ394m2Q3rg target=new>UPI Based ASBA Process</a>"
+   },
+   {
+    "title": "Video link  for BHIM UPI Registration",
+    "value": "<a href=https://youtu.be/cIUJOIH0x4c target=new>BHIM UPI Registration</a>"
+   }
+  ],
+  "symbol": "LALBABA"
+ }
+}

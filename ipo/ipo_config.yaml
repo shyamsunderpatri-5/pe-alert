@@ -1,0 +1,197 @@
+# IPO Analysis — every threshold, weight, alert time and data source lives here.
+# Times are IST. Secrets (TELEGRAM_TOKEN / TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID) come from env vars only.
+
+include_sme: false          # SME IPOs off by default (set true to track them too)
+
+# ---------------------------------------------------------------------------
+# SEBI / exchange rules — verified 2026-12-14. Re-check when SEBI amends ICDR.
+#   * Mainboard book-built split 50/15/35 (QIB/NII/Retail) and sNII:bNII = 1/3 : 2/3 — SEBI-filed 2026 prospectuses
+#     e.g. https://www.sebi.gov.in/sebi_data/attachdocs/oct-2026/1791171695574.pdf
+#   * Loss-making issuers (ICDR Reg 6(2)): QIB >= 75%, Retail <= 10%
+#   * Retail max application ₹2,00,000 and UPI mandate cut-off 5:00 PM on the last day — NSE IPO page (ipo-detail)
+#   * Retail allotment: at most one minimum lot per successful applicant; lottery when oversubscribed
+#   * NII: each successful applicant gets at least the minimum NII (sNII) application size, by lottery
+#   * T+3 listing mandatory since 1 Dec 2023 (SEBI circular SEBI/HO/CFD/TPD1/CIR/P/2023/140, 9 Aug 2023)
+#   * SME: minimum application 2 lots (> ₹2 lakh) since the ICDR (Amendment) Regulations 2025 (notified 4 Mar 2025).
+#     2026 proposals to lower it to ₹1 lakh were NOT notified as of 2026-12-14.
+# ---------------------------------------------------------------------------
+sebi:
+  verified_on: "2026-12-14"
+  quota_mainboard: {qib: 50, nii: 15, retail: 35}
+  quota_loss_making: {qib: 75, nii: 15, retail: 10}
+  snii_share_of_nii: 0.3333
+  bnii_share_of_nii: 0.6667
+  retail_max_inr: 200000
+  bnii_min_inr: 1000000
+  upi_cutoff: "17:00"
+  listing_days_after_close: 3      # T+3 (trading days)
+  sme_min_lots: 2
+  sme_min_application_inr: 200000
+
+# ---------------------------------------------------------------------------
+# Alert schedule (IST). An alert is due from its time until time + window_minutes, on NSE trading days only.
+# ---------------------------------------------------------------------------
+schedule:
+  window_minutes: 120
+  refresh_minutes: 60         # re-analyse every tracked IPO at most hourly (keeps /ipo commands fresh)
+  new_ipo: "18:00"            # on the last trading day before the open (or 09:00 on open day if found late)
+  new_ipo_fallback: "09:00"
+  bidding_update: "16:00"     # every bidding day except the final day
+  final_verdict: "14:30"      # final day, before the 5 PM UPI cut-off
+  last_call: "16:15"          # final day, latest QIB/NII numbers
+  allotment: "18:00"          # allotment day: registrar link reminder
+  listing_preopen: "09:00"    # listing day
+  listing_result: "18:30"     # listing day: actual vs prediction (retried until 23:30 if data is late)
+  listing_result_window_minutes: 300
+  weekly_summary: "18:30"     # last trading day of the week
+  calibration_day: 1          # the night job from this day builds the backtest PROPOSAL (never applied);
+                              # the proposal is sent at calibration_time on the first trading day from this day
+  calibration_time: "19:00"
+
+# ---------------------------------------------------------------------------
+# Data sources (robots.txt checked at build time and again at runtime; disallowed URLs are never fetched)
+# ---------------------------------------------------------------------------
+limits:
+  run_seconds: 420                # any daytime run: downloads stop after 7 min (cron runs every 15 min)
+  urgent_send_within_minutes: 10  # 2:30 PM verdict out by 2:40, 4:15 PM last call out by 4:25
+  urgent_reserve_seconds: 90      # time kept back for scoring + sending
+  night_seconds: 7200             # night job (RHP parsing, calibration)
+
+sources:
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
+  timeout_seconds: 25
+  retries: 3
+  backoff_seconds: 3
+  min_interval_seconds: 2.0       # per host
+  cache_ttl_seconds:              # fetch cache (by source)
+    nse_live: 600
+    nse_static: 86400
+    nse_history: 31536000         # past IPOs never change
+    chittorgarh: 1800
+    chittorgarh_static: 21600     # IPO page (dates, financials) and peer table
+    investorgain: 900
+    ipocentral: 900
+    ipowatch: 900
+    rhp: 31536000
+  nse:
+    home: "https://www.nseindia.com/"
+    current: "https://www.nseindia.com/api/ipo-current-issue"
+    upcoming: "https://www.nseindia.com/api/all-upcoming-issues?category=ipo"
+    past: "https://www.nseindia.com/api/public-past-issues"
+    detail: "https://www.nseindia.com/api/ipo-detail?symbol={symbol}&series={series}"
+    category: "https://www.nseindia.com/api/ipo-active-category?symbol={symbol}"
+    holidays: "https://www.nseindia.com/api/holiday-master?type=trading"
+    indices: "https://www.nseindia.com/api/allIndices"
+  chittorgarh:
+    mainboard_list: "https://www.chittorgarh.com/report/mainboard-ipo-list-in-india-bse-nse/83/"
+    sme_list: "https://www.chittorgarh.com/report/sme-ipo-list-in-india-bse-sme-nse-emerge/84/"
+    ipo: "https://www.chittorgarh.com/ipo/{slug}/{id}/"
+    subscription: "https://www.chittorgarh.com/ipo_subscription/{slug}/{id}/"
+    peers: "https://www.chittorgarh.com/ipo-recommendation/{slug}/{id}/"
+    boa: "https://www.chittorgarh.com/ipo_basis_of_allotment/{slug}/{id}/"   # application counts (total is public)
+  investorgain:
+    live: "https://www.investorgain.com/report/ipo-gmp-live/331/"
+    ipo: "https://www.investorgain.com{path}"
+    tracker: "https://www.investorgain.com/report/ipo-gmp-performance-tracker/377/all/?year={year}"
+  ipowatch:                        # second GMP source
+    live: "https://ipowatch.in/ipo-grey-market-premium-latest-ipo-gmp/"
+  ipocentral:                      # optional third GMP source (blocks automated clients with HTTP 403 as of 2026-12-14)
+    home: "https://ipocentral.in/"
+  rhp_parse: true                 # download the RHP from NSE and extract cash flow / pledge / litigation / RPT
+
+# ---------------------------------------------------------------------------
+# Rule thresholds
+# ---------------------------------------------------------------------------
+rules:
+  ofs_pct: {pass_below: 30, fail_above: 70}
+  promoter_post_pct: {pass_min: 51, warn_min: 35}
+  issue_to_networth: {warn_above: 2.0, fail_above: 4.0}
+  revenue_cagr_pct: {pass_min: 15, warn_min: 5}
+  profit_jump: {ratio: 2.0, min_growth_pct: 50}
+  ocf_to_pat: {pass_min: 0.7}
+  debt_equity: {pass_below: 1.0, fail_above: 2.0}
+  debt_equity_financials: {pass_below: 7.0, fail_above: 10.0}
+  financial_name_words: [finance, financial, fincorp, finserv, microfin, bank, housing, credit, capital, lending, nbfc, insurance, invest]
+  roe_roce_pct: {pass_min: 15, warn_min: 10}
+  receivable_days_growth: 1.3       # receivable days up 30%+ over the period -> WARN
+  inventory_vs_revenue_cagr_pp: 15  # inventory CAGR more than revenue CAGR + 15 pp -> WARN
+  pe_premium_pct: {pass_max: 0, warn_max: 30}
+  peg_rescue_max: 1.0               # >30% P/E premium becomes WARN (not FAIL) when PEG <= this
+  ev_ebitda: {pass_max: 15, warn_max: 30}
+  rpt_pct: {pass_max: 10, warn_max: 25}
+  top_customers_pct: {warn_above: 50}
+  brlm: {pass_avg_gain: 10, pass_max_below_pct: 25, fail_avg_gain: 0, fail_below_pct: 50, min_ipos: 5, years: 3}
+  anchor_reputed_share_pct: {pass_min: 50}
+  reputed_anchors: [SBI MUTUAL, HDFC MUTUAL, ICICI PRUDENTIAL MUTUAL, NIPPON, KOTAK MAHINDRA MUTUAL, KOTAK MUTUAL, AXIS MUTUAL,
+    ADITYA BIRLA SUN LIFE MUTUAL, MIRAE, DSP, UTI MUTUAL, MOTILAL OSWAL MUTUAL, FRANKLIN, INVESCO, TATA MUTUAL, HSBC MUTUAL,
+    CANARA ROBECO, BANDHAN, EDELWEISS MUTUAL, WHITEOAK, PPFAS, QUANT MUTUAL, SUNDARAM MUTUAL,
+    LIFE INSURANCE CORPORATION, SBI LIFE, HDFC LIFE, ICICI PRUDENTIAL LIFE, MAX LIFE, BAJAJ ALLIANZ LIFE, TATA AIA,
+    GOVERNMENT OF SINGAPORE, MONETARY AUTHORITY OF SINGAPORE, ABU DHABI INVESTMENT AUTHORITY, GOLDMAN SACHS, MORGAN STANLEY,
+    NOMURA, BNP PARIBAS, FIDELITY, BLACKROCK, CAPITAL GROUP, SMALLCAP WORLD FUND, NEW WORLD FUND, NORGES, GIC, ADIA, HDFC MF]
+  qib_x: {strong: 50, good: 10, weak: 2}
+  nii_x: {strong: 30, good: 5, weak: 1}
+  retail_x: {good: 5, weak: 1, hype_retail: 10, hype_qib_below: 5}
+  total_x: {strong: 50, good: 10, weak: 2}
+  gmp_pct: {strong: 30, good: 15, weak: 5}
+  gmp_trend: {days: 5, rising_pct: 10, falling_pct: -10, falling_sharp_pct: -30}
+  haircut_gmp_pct: {pass_min: 15, warn_min: 5}
+  gmp_disagree_pp: 3.0               # sources more than 3 GMP-% points apart -> lower confidence
+  market: {vix_calm: 16, vix_stress: 20, smallcap_30d_fail: -5}
+  recent_listings: {count: 10, hot_avg_gain: 10, hot_positive_pct: 70, cold_avg_gain: 0, cold_positive_pct: 50}
+
+# ---------------------------------------------------------------------------
+# Scores. Defaults below are used until you approve a calibration (python -m ipo.ipo_alert --approve-calibration
+# or /ipo approve in Telegram). Calibration only WRITES a proposal; it never changes these by itself.
+# ---------------------------------------------------------------------------
+weights:
+  listing:          # rule id -> weight (listing-gain score)
+    R18: 1.0        # BRLM track record
+    R20: 4.0        # QIB subscription
+    R21: 1.5        # NII / bNII
+    R22: 0.5        # Retail
+    R23: 1.0        # Total
+    R24: 2.0        # GMP %
+    R25: 1.0        # GMP trend
+    R26: 2.5        # GMP after haircut
+    R28: 1.0        # market mood
+    R29: 1.5        # recent listings
+  quality:          # long-term quality score
+    R1: 1.5
+    R2: 1.0
+    R3: 2.0
+    R4: 0.5
+    R5: 1.5
+    R6: 1.5
+    R7: 1.0
+    R8: 1.5
+    R9: 1.0
+    R10: 1.5
+    R11: 0.5
+    R12: 1.5
+    R13: 1.0
+    R14: 0.5
+    R15: 1.5
+    R16: 1.0
+    R17: 0.5
+    R19: 1.0
+
+verdict:
+  strong_apply: {listing_min: 75, qib_min: 50, haircut_gmp_min: 15}
+  apply_min: 60
+  avoid_below: 50                    # 50–60 = NEUTRAL (skip unless you want a small lottery ticket)
+  avoid_qib_below: 2                 # applied only once the final-day QIB number is in
+  avoid_gmp_falling_below_pct: 2     # GMP falling and below 2% of issue price
+  long_term: {yes_min: 70, maybe_min: 50}
+
+prediction:
+  min_bucket_n: 20                   # buckets with fewer IPOs are not used; defaults + Low confidence instead
+  default_haircut: 0.35              # base listing gain = GMP × (1 − haircut) until a calibration is approved
+  default_low_haircut: 0.65
+  default_high_haircut: 0.0
+  default_loss_pct: 8.0              # average loss when an IPO lists below issue (default)
+  qib_buckets: [0, 2, 10, 50, 100000]
+  gmp_buckets: [-1000, 0, 5, 15, 30, 1000]
+
+exit_plan:
+  above_issue: "If it opens above issue price: sell at least half at open; trail a stop-loss at the issue price for the rest."
+  below_issue: "If it opens below issue price: exit if it falls 5% below the opening price; don't average down."

@@ -1,16 +1,23 @@
 #!/bin/sh
-# Run one alert job on the Oracle server.  Usage: run.sh gold | pe | bot | watch
+# Run one alert job on the Oracle server.  Usage: run.sh gold | pe | bot | watch | ipo | ipo-night
 # Code lives in ~/app (git clone, auto-updated); state + logs live in ~/data (never touched by git).
 APP="$HOME/app"; DATA="$HOME/data"; PY="$HOME/venv/bin/python"
-export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json" SHARE_FILE="$DATA/share.json" MARKET_WATCH_FILE="$DATA/market_watch.jsonl"
+export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json" SHARE_FILE="$DATA/share.json" MARKET_WATCH_FILE="$DATA/market_watch.jsonl" IPO_DATA_DIR="$DATA/ipo"
 mkdir -p "$DATA/logs"
+# /tmp/jobs.lock: gold, PE and IPO never run at the same time (small server). They wait for each other
+# (-w) instead of overlapping. The IPO job keeps its runs short (hard limits in ipo/ipo_config.yaml); `timeout`
+# is the last resort if a run hangs. bot and watch are light and don't take it.
 case "$1" in
-  gold) cd "$APP/GE"  && exec flock -w 120 /tmp/gold.lock "$PY" gold_alert.py --check-now >> "$DATA/logs/gold.log" 2>&1 ;;
+  gold) cd "$APP/GE"  && exec flock -w 900 /tmp/jobs.lock flock -w 120 /tmp/gold.lock "$PY" gold_alert.py --check-now >> "$DATA/logs/gold.log" 2>&1 ;;
   # bot: one listener at a time (-n skips if the previous minute's is still answering); it takes
   # /tmp/gold.lock itself, only while editing the gold state
   bot)  cd "$APP/GE"  && GOLD_LOCK_FILE=/tmp/gold.lock BOT_LISTEN_SECONDS=50 exec flock -n /tmp/bot.lock "$PY" bot_commands.py >> "$DATA/logs/bot.log"  2>&1 ;;
   # watch: one observation row (Khazana rate, live market, GOLDBEES) - no Telegram messages
   watch) cd "$APP/GE" && exec flock -n /tmp/watch.lock "$PY" market_watch.py              >> "$DATA/logs/watch.log" 2>&1 ;;
-  pe)   cd "$APP/src" && exec flock -n /tmp/pe.lock   "$PY" main.py                >> "$DATA/logs/pe.log"   2>&1 ;;
-  *)    echo "usage: run.sh gold|pe|bot|watch" >&2; exit 2 ;;
+  pe)   cd "$APP/src" && exec flock -n /tmp/pe.lock flock -w 1800 /tmp/jobs.lock "$PY" main.py >> "$DATA/logs/pe.log"   2>&1 ;;
+  # ipo: decides itself which IPO alerts are due (NSE trading days only); never sends the same alert twice
+  ipo)  cd "$APP"     && exec flock -n /tmp/ipo.lock flock -w 120 /tmp/jobs.lock nice -n 10 timeout -k 30 600 "$PY" -m ipo.ipo_alert >> "$DATA/logs/ipo.log" 2>&1 ;;
+  # ipo-night: parses new RHP PDFs and builds the monthly calibration proposal; sends nothing
+  ipo-night) cd "$APP" && exec flock -n /tmp/ipo.lock flock -w 600 /tmp/jobs.lock nice -n 10 timeout -k 60 9000 "$PY" -m ipo.ipo_alert --night >> "$DATA/logs/ipo.log" 2>&1 ;;
+  *)    echo "usage: run.sh gold|pe|bot|watch|ipo|ipo-night" >&2; exit 2 ;;
 esac

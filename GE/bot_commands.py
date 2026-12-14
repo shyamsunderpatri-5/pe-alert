@@ -9,6 +9,7 @@ Telegram commands for the gold plan, so you can correct what the program thinks 
 
     /gold           official IBJA rate + your buy trigger price (read-only, no estimates)
     /pe             live NIFTY 500 PE + buy zone (read-only)
+    /ipo ...        IPO analysis: list, <name>, accuracy, gmp <name> <value>, approve (see ipo/commands.py)
 
 Started every minute by cron (deploy/run.sh bot) and long-polls ~55 s, so replies come in seconds.
 Only messages from TELEGRAM_CHAT_ID are obeyed. State edits take the same lock file as the gold check
@@ -38,12 +39,14 @@ HELP = ("Commands:\n"
         "/bought 11475 — I bought today at ₹11,475/g (also fixes today's alert price)\n"
         "/bought — I bought today at today's IBJA rate\n"
         "/skip — I did NOT buy on the last alert; keep watching\n"
-        "/status — buys this month and what happens next")
+        "/status — buys this month and what happens next\n"
+        "/ipo — IPOs being tracked (/ipo help for more)")
 
 # Shown in Telegram's "/" menu (set once per deploy via setMyCommands)
 MENU = [("gold", "Gold rate right now"), ("pe", "NIFTY 500 PE right now"),
         ("status", "Gold buys this month"), ("bought", "I bought gold today (optional price)"),
-        ("skip", "I did not buy on the last alert"), ("help", "All commands")]
+        ("skip", "I did not buy on the last alert"), ("ipo", "IPO analysis (list / name / accuracy)"),
+        ("help", "All commands")]
 
 
 def _pct_vs(p: float, ref: float) -> str:
@@ -352,6 +355,17 @@ def _gold_lock():
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def ipo_reply(text: str, today: date) -> list[str]:
+    """/ipo commands live in the ipo package at the repo root (answers come from its stored analyses)."""
+    import sys
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from ipo import commands
+
+    return commands.handle(text, today)
+
+
 def _handle_message(msg: dict) -> int:
     text = msg.get("text", "") or ""
     today = datetime.fromtimestamp(int(msg.get("date", 0)), ga.IST).date() if msg.get("date") else ga.today_ist()
@@ -363,6 +377,11 @@ def _handle_message(msg: dict) -> int:
         elif cmd in ("/pe", "pe"):
             ga.send_telegram("⏳ Checking PE…")
             reply = quote_pe()
+        elif cmd == "/ipo":
+            for part in ipo_reply(text, today):
+                ga.send_telegram(part, parse_mode="HTML")
+            logger.info("Command %r handled.", text[:40])
+            return 1
         else:
             with _gold_lock():
                 st, reply = handle(text, ga.load_state(), today, len(ga.BUY_AMOUNTS))
