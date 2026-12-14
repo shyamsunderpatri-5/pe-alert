@@ -7,6 +7,7 @@
   python -m growth.growth_job --report KAYNES         # rule-by-rule report (stored result)
   python -m growth.growth_job --backtest [--market IN]  # point-in-time backtest -> PROPOSAL (never applied)
   python -m growth.growth_job --approve               # same as /growth approve
+  python -m growth.growth_job --dry-run --sample IN=40 --history-quarters 40 --price-days-in 3100   # backtest prep
   python -m growth.growth_job --accuracy
 
 Telegram (private chat, TELEGRAM_CHAT_ID) ONLY: the one-time first report, a company newly meeting the alert
@@ -317,11 +318,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--market")
     ap.add_argument("--approve", action="store_true")
     ap.add_argument("--accuracy", action="store_true")
+    ap.add_argument("--history-quarters", type=int, help="deeper filing history (backtest preparation)")
+    ap.add_argument("--price-days-in", type=int, help="deeper NSE price backfill (backtest preparation)")
+    ap.add_argument("--bt-start-in", type=int, help="first backtest year for India")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-7s  %(name)s  %(message)s")
     for noisy in ("urllib3", "requests", "pypdf"):
         logging.getLogger(noisy).setLevel(logging.WARNING)  # never log request details
     cfg = load_config()
+    if a.history_quarters:
+        cfg["limits"]["history_quarters"] = a.history_quarters
+    if a.price_days_in:
+        cfg["limits"]["price_backfill_days_in"] = a.price_days_in
+    if a.bt_start_in:
+        cfg["backtest"]["start_year_in"] = a.bt_start_in
     today = now_ist().date()
     if a.report:
         print("\n".join(commands.handle(f"/growth {a.report}", today)))
