@@ -1,8 +1,8 @@
 #!/bin/sh
-# Run one alert job on the Oracle server.  Usage: run.sh gold | pe | bot | watch | ipo | ipo-night
+# Run one alert job on the Oracle server.  Usage: run.sh gold | pe | bot | watch | ipo | ipo-night | alive
 # Code lives in ~/app (git clone, auto-updated); state + logs live in ~/data (never touched by git).
 APP="$HOME/app"; DATA="$HOME/data"; PY="$HOME/venv/bin/python"
-export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json" SHARE_FILE="$DATA/share.json" MARKET_WATCH_FILE="$DATA/market_watch.jsonl" IPO_DATA_DIR="$DATA/ipo"
+export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json" SHARE_FILE="$DATA/share.json" MARKET_WATCH_FILE="$DATA/market_watch.jsonl" IPO_DATA_DIR="$DATA/ipo" HEARTBEAT_FILE="$DATA/heartbeat.json"
 mkdir -p "$DATA/logs"
 # /tmp/jobs.lock keeps the IPO job (the heavy one) from running at the same time as gold or PE on this small
 # server. The IPO job holds it for at most 7 min 20 s (timeout below; a normal run takes about a minute).
@@ -25,10 +25,12 @@ case "$1" in
   bot)  cd "$APP/GE"  && GOLD_LOCK_FILE=/tmp/gold.lock BOT_LISTEN_SECONDS=50 exec flock -n /tmp/bot.lock "$PY" bot_commands.py >> "$DATA/logs/bot.log"  2>&1 ;;
   # watch: one observation row (Khazana rate, live market, GOLDBEES) - no Telegram messages
   watch) cd "$APP/GE" && exec flock -n /tmp/watch.lock "$PY" market_watch.py              >> "$DATA/logs/watch.log" 2>&1 ;;
+  # alive: Sunday "bot running" note (skipped if a buy alert went out this week)
+  alive) cd "$APP/GE" && exec "$PY" heartbeat.py >> "$DATA/logs/gold.log" 2>&1 ;;
   pe)   cd "$APP/src" && runjob 480 flock -n /tmp/pe.lock "$PY" main.py >> "$DATA/logs/pe.log"   2>&1 ;;
   # ipo: decides itself which IPO alerts are due (NSE trading days only); never sends the same alert twice
   ipo)  cd "$APP"     && exec flock -n /tmp/ipo.lock flock -w 120 "$JOBS_LOCK" nice -n 10 timeout -k 20 420 "$PY" -m ipo.ipo_alert >> "$DATA/logs/ipo.log" 2>&1 ;;
   # ipo-night: parses new RHP PDFs and builds the monthly calibration proposal; sends nothing
   ipo-night) cd "$APP" && exec flock -n /tmp/ipo.lock flock -w 600 "$JOBS_LOCK" nice -n 10 timeout -k 60 9000 "$PY" -m ipo.ipo_alert --night >> "$DATA/logs/ipo.log" 2>&1 ;;
-  *)    echo "usage: run.sh gold|pe|bot|watch|ipo|ipo-night" >&2; exit 2 ;;
+  *)    echo "usage: run.sh gold|pe|bot|watch|ipo|ipo-night|alive" >&2; exit 2 ;;
 esac

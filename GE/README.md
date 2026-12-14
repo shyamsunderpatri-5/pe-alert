@@ -6,21 +6,24 @@ A lightweight Python tool that watches the 22K gold price in India daily and sen
 
 ---
 
-## 📌 Buy Rules (Exact Math)
+## 📌 Buy Rules (current, see the docstring of `gold_alert.py`)
 
-The program tracks the **22K gold price per gram in INR** every day:
+Price: official IBJA AM 22K rate, compared with its 30-day average. Two buys a month (₹11,000 + ₹11,000):
 
-1. **Start of Month (1st):** Records starting price and sends a start-of-month watch message.
-2. **Month High:** Tracks the highest 22K price seen so far this month (`MONTH_HIGH`).
-3. **Dip Rule (1.5%+):** If today's price drops 1.5% or more below `MONTH_HIGH`:
-   $$\text{today\_price} \le \text{MONTH\_HIGH} \times 0.985$$
-4. **One-Day Fall Rule (1.0%+):** If today's price falls 1% or more below yesterday's price:
-   $$\text{today\_price} \le \text{yesterday\_price} \times 0.99$$
-5. **Deadline Rule (28th):** If no buy alert has fired by the 28th, sends a `"BUY TODAY"` alert on the first check where `day >= DEADLINE_DAY` (so a missed 28th still fires on the 29th+). The deadline is capped at the month's last day (e.g. `DEADLINE_DAY=30` fires on Feb 28); on Feb 28 the deadline alert and month summary are both sent.
-6. **Strict 1-Alert Discipline:** Only **one** buy alert is sent per month. Once triggered, the month is marked as bought and no further buy alerts are dispatched (only a separate *deeper dip* notice if price falls ≥1.5% in one day, max once per day).
-7. **Same-day re-runs are safe:** running `--check-now` twice on one IST date never overwrites `yesterday_price` and never re-sends alerts or the daily status.
-8. **Month rollover** resets `month_high`, `month_low`, `bought_price` and all alert flags; a missed month-end summary is sent on the first run of the new month.
-9. **End of Month Summary (Last Day):** Sends month-end report with month high, month low, and your buy price.
+1. **Buy 1 (1st–15th):** 22K ≤ 30-day average × (1 − 3%); otherwise a deadline buy on the 15th.
+2. **Buy 2 (after Buy 1, by the 28th):** 22K ≤ Buy 1 × (1 − 1%), or the 3%-below-average rule while not above
+   Buy 1; otherwise a deadline buy on the 28th.
+
+**Messages — only for a buy situation** (no daily status, start-of-month or month-end messages):
+
+* a buy instruction (dip or deadline);
+* gold **enters the buy zone** (≥ 3% below the 30-day average) or the **strong buy zone** (≥ 5%), moves from buy to
+  strong, or is **still in the zone 7 days** after the last zone message (reminder);
+* one short **"buy zone ended"** note when it leaves;
+* "no official rate today" only on a deadline day; a warning if last month's buys never got a rate.
+
+The shared channel gets the market-only part of the zone messages (entered / stronger / reminder / ended), nothing
+daily. On Sundays `heartbeat.py` sends "Gold/PE bot running — no buy signal this week" unless a buy alert went out.
 
 > **💡 Spot Rate vs Jeweller Rate:** This program uses international spot reference rates converted to INR. Actual jeweller or digital gold rates may differ slightly due to local GST (3%), hallmarking, and making charges.
 

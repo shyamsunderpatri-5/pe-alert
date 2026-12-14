@@ -103,10 +103,10 @@ class TestPriceBlock:
                                         price_24k=12770.0, rate_date=date(2026, 11, 10),
                                         shop_accounts=[11000, 11000], avg_30d=12200.0)
         assert msgs[0].startswith("🟢 GOLD BUY 1 of 2") and "🏪 Shop (22K): ₹11,000 → 0.940 g" in msgs[0]
-        old = dict(st, month="2026-10")
+        old = dict(st, month="2026-10", buys=[])               # missed buys: short warning, no price block
         _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 2), state=old, shop_accounts=[11000])
-        summary = [m for m in msgs if m.startswith("Gold month over")]
-        assert summary and "🏪" not in summary[0]
+        warn = [m for m in msgs if m.startswith("⚠️")]
+        assert warn and "🏪" not in warn[0]
 
 
 class TestInvestPercent:
@@ -136,18 +136,17 @@ class TestPeMessage:
         assert "INVEST 40% of your remaining PE money" in m
         assert "₹10,000 → ₹4,000 · ₹20,000 → ₹8,000 · ₹30,000 → ₹12,000" in m
         assert "Parag Parikh Flexi Cap Fund - Direct Growth" in m and "not SIP" in m
-        assert "PE falls to 20.34 or lower" in m
+        assert "Next alert:* if PE reaches 20.47 or lower (11% below median → invest 60%)" in m
 
-    def test_in_zone_but_not_lower(self):
+    def test_custom_header_and_deepest_level(self):
         import main
-        m = main._build_message(self._r(20.9, 9.1, "MILD_VALUE", True), False, monthly_amount=10000,
-                                last_alert_pe=20.65, last_alert_date="2026-12-02")
-        assert "DO NOT INVEST TODAY" in m and "PE 20.65 on 2026-12-02" in m and "PE ≤ 20.34" in m
+        m = main._build_message(self._r(19.5, 15.2, "DEEP_VALUE", True), True, header="⏰ *REMINDER*")
+        assert m.startswith("⏰ *REMINDER* (2026-12-04)") and "INVEST 100%" in m and "deepest level (15%+)" in m
 
-    def test_not_in_zone(self):
+    def test_exit_message_is_short(self):
         import main
-        m = main._build_message(self._r(23.5, -2.1, "FAIR_VALUE", False), False, monthly_amount=10000)
-        assert "DO NOT INVEST TODAY" in m and "carries forward (+₹10,000 next month)" in m
+        m = main._exit_message(self._r(21.6, 6.08, "FAIR_VALUE", False), 7.0)
+        assert m.startswith("⚪ *PE buy zone ended* (2026-12-04)") and "PE ≤ 21.39" in m and "\n" not in m
 
 
 class TestIbjaPdf:
@@ -227,11 +226,13 @@ class TestNoEstimates:
         rates = {"am": {date(2026, 12, 2): (12399.6, 11358.0)}, "pm": {}, "holidays": set()}
         sent, saved = self._setup(monkeypatch, lambda **k: rates)
         assert ga.run_daily_check(current_date=date(2026, 12, 3), force_last_run=True)
+        assert sent == []                                          # not a deadline day: no message
+        assert ga.run_daily_check(current_date=date(2026, 12, 15), force_last_run=True)   # Buy 1 deadline
         assert len(sent) == 1 and "No official gold rate today" in sent[0] and "No buy decision" in sent[0]
-        assert saved["no_rate_notified"] == "2026-12-03" and "buys" not in saved
+        assert saved["no_rate_notified"] == "2026-12-15" and "buys" not in saved
         sent.clear()
         monkeypatch.setattr(ga, "load_state", lambda: dict(saved))
-        ga.run_daily_check(current_date=date(2026, 12, 3), force_last_run=True)
+        ga.run_daily_check(current_date=date(2026, 12, 15), force_last_run=True)
         assert not sent                                            # only once a day
 
     def test_holiday_notice_right_away(self, monkeypatch):

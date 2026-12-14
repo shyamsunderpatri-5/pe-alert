@@ -113,9 +113,9 @@ class TestGoldRunPosts:
         ga.run_daily_check(current_date=date(2026, 12, 3))
         assert len(posted) == 1                                        # not twice on the same day
 
-    def test_holiday_notice_shared(self, monkeypatch, chan):
+    def test_holiday_not_shared(self, monkeypatch, chan):
         posted, _ = chan
         share.connect(-1001, "Market updates")
         self._run(monkeypatch, {"am": {}, "pm": {}, "holidays": {date(2026, 11, 24)}}, {})
         ga.run_daily_check(current_date=date(2026, 11, 24))
-        assert len(posted) == 1 and "market holiday" in posted[0]
+        assert posted == []                     # buy-zone events only; no holiday / daily posts

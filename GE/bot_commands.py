@@ -153,14 +153,14 @@ def quote_pe() -> str:
     else:
         lines.append(f"❌ Not in buy zone. Buy zone starts at PE ≤ {buy_pe} ({margin:g}% below median).")
     last = _load_pe_state()
-    this_month = str(last.get("last_alert_date", ""))[:7] == ga.today_ist().strftime("%Y-%m")
-    if last.get("last_alert_pe") and not this_month:
-        lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')} "
-                     "(last month — a new month alerts as soon as PE enters the buy zone).")
-    elif last.get("last_alert_pe"):
-        nxt = pe_pool.max_pe_at_or_below(float(last["last_alert_pe"]), float(cfg["cooldown"].get("deeper_dip_pct", 1.5)))
-        lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')} "
-                     f"(next alert this month only if PE ≤ {nxt}).")
+    if r.triggered:
+        deeper = sorted(f for f, _ in pe_pool.LADDER if f > r.exact_discount() + 1e-9)
+        if deeper:
+            lines.append(f"Next alert: PE ≤ {pe_pool.max_pe_at_or_below(r.exact_baseline(), deeper[0])} "
+                         f"({deeper[0]:g}% below median → invest {pe_pool.invest_percent(deeper[0])}%), or a "
+                         "reminder 7 days after the last alert / next month while in the zone.")
+    if last.get("last_alert_pe"):
+        lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')}.")
     lines.append("ℹ️ NSE publishes PE after market close; during the day this is the last close.")
     return "\n".join(lines)
 

@@ -1,172 +1,69 @@
-"""Unit tests for state_manager (monthly cooldown & deep value upgrade)."""
+"""PE buy-zone rules (src/zones.py): alerts only on enter / deeper step / new month / 7-day reminder / exit."""
 
-import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
-# Allow importing from src/
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-import state_manager
+import zones  # noqa: E402
 
 
-class TestStateManager:
-    def test_cooldown_disabled_always_sends(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(state_manager, "_STATE_FILE", tmp_path / "alert_state.json")
-        send_ok, reason = state_manager.should_send_alert(
-            as_of=date(2026, 10, 19),
-            current_tier="MILD_VALUE",
-            monthly_cooldown=False,
-        )
-        assert send_ok is True
-        assert reason == "cooldown_disabled"
-
-    def test_initial_alert_allowed_and_recorded(self, monkeypatch, tmp_path):
-        state_file = tmp_path / "alert_state.json"
-        monkeypatch.setattr(state_manager, "_STATE_FILE", state_file)
-
-        # 1. No state file -> initial alert allowed
-        send_ok, reason = state_manager.should_send_alert(
-            as_of=date(2026, 10, 19),
-            current_tier="MILD_VALUE",
-            monthly_cooldown=True,
-        )
-        assert send_ok is True
-        assert reason == "initial_alert"
-
-        # 2. Record alert
-        state_manager.record_alert_sent(date(2026, 10, 19), 21.50, "MILD_VALUE")
-        assert state_file.exists()
-
-        # 3. Same month, same tier -> cooldown active (suppressed)
-        send_ok, reason = state_manager.should_send_alert(
-            as_of=date(2026, 10, 20),
-            current_tier="MILD_VALUE",
-            monthly_cooldown=True,
-        )
-        assert send_ok is False
-        assert "monthly_cooldown_active" in reason
-
-    def test_deep_value_upgrade_breaks_cooldown(self, monkeypatch, tmp_path):
-        state_file = tmp_path / "alert_state.json"
-        monkeypatch.setattr(state_manager, "_STATE_FILE", state_file)
-
-        # Previously alerted in Oct for MILD_VALUE
-        state = {
-            "last_alert_month": "2026-10",
-            "last_alert_date": "2026-10-19",
-            "last_alert_pe": 21.50,
-            "last_alert_tier": "MILD_VALUE",
-        }
-        state_file.write_text(json.dumps(state), encoding="utf-8")
-
-        # Market drops to DEEP_VALUE later in Oct -> alert allowed!
-        send_ok, reason = state_manager.should_send_alert(
-            as_of=date(2026, 10, 24),
-            current_tier="DEEP_VALUE",
-            monthly_cooldown=True,
-            upgrade_on_deep_value=True,
-        )
-        assert send_ok is True
-        assert reason == "tier_upgrade_to_deep_value"
-
-    def test_new_month_resets_cooldown(self, monkeypatch, tmp_path):
-        state_file = tmp_path / "alert_state.json"
-        monkeypatch.setattr(state_manager, "_STATE_FILE", state_file)
-
-        # Alerted in Oct
-        state = {
-            "last_alert_month": "2026-10",
-            "last_alert_date": "2026-10-19",
-            "last_alert_pe": 21.50,
-            "last_alert_tier": "MILD_VALUE",
-        }
-        state_file.write_text(json.dumps(state), encoding="utf-8")
-
-        # Nov arrives -> allowed again
-        send_ok, reason = state_manager.should_send_alert(
-            as_of=date(2026, 11, 2),
-            current_tier="MILD_VALUE",
-            monthly_cooldown=True,
-        )
-        assert send_ok is True
-        assert "new_month" in reason
-
-    def test_dip_cooldown_suppresses_consecutive_days_and_resets(self, monkeypatch, tmp_path):
-        state_file = tmp_path / "alert_state.json"
-        monkeypatch.setattr(state_manager, "_STATE_FILE", state_file)
-
-        # 1. Alert sent on Oct 19
-        state_manager.record_alert_sent(date(2026, 10, 19), 21.50, "MILD_VALUE")
-
-        # 2. Next day (Oct 20) with cooldown_days=7 -> suppressed!
-        send_ok, reason = state_manager.should_send_alert(
-            as_of=date(2026, 10, 20),
-            current_tier="MILD_VALUE",
-            monthly_cooldown=False,
-            cooldown_days=7,
-        )
-        assert send_ok is False
-        assert "dip_cooldown_active_6_days_remaining" in reason
-
-        # 3. Oct 27 (8 days later) -> allowed without monthly lock!
-        send_ok, reason = state_manager.should_send_alert(
-            as_of=date(2026, 10, 27),
-            current_tier="MILD_VALUE",
-            monthly_cooldown=False,
-            cooldown_days=7,
-        )
-        assert send_ok is True
-        assert "cooldown_elapsed_8_days" in reason
-
-    def test_dip_cooldown_deep_value_override_immediately(self, monkeypatch, tmp_path):
-        state_file = tmp_path / "alert_state.json"
-        monkeypatch.setattr(state_manager, "_STATE_FILE", state_file)
-
-        # Alert sent yesterday for MILD_VALUE
-        state_manager.record_alert_sent(date(2026, 10, 19), 21.50, "MILD_VALUE")
-
-        # Today drops to DEEP_VALUE -> overrides 7-day cooldown immediately!
-        send_ok, reason = state_manager.should_send_alert(
-            as_of=date(2026, 10, 20),
-            current_tier="DEEP_VALUE",
-            monthly_cooldown=False,
-            cooldown_days=7,
-            upgrade_on_deep_value=True,
-        )
-        assert send_ok is True
-        assert reason == "tier_upgrade_to_deep_value"
+def walk(days):
+    """days: [(date, discount %)] -> list of events, run day by day from an empty state."""
+    st, out = {}, []
+    for d, disc in days:
+        ev, st = zones.decide(st, d, disc)
+        out.append(ev)
+    return out, st
 
 
+D = date(2026, 12, 1)
 
-class TestRepeatOnlyIfLower:
-    def _setup(self, monkeypatch, tmp_path, **st):
-        import json
-        f = tmp_path / "alert_state.json"
-        f.write_text(json.dumps(st))
-        monkeypatch.setattr(state_manager, "_STATE_FILE", f)
 
-    def test_first_alert(self, monkeypatch, tmp_path):
-        self._setup(monkeypatch, tmp_path)
-        ok, why = state_manager.should_send_alert(date(2026, 12, 5), "MILD_VALUE", 20.6, repeat_only_if_lower=True)
-        assert ok and why == "initial_alert"
+def day(n):
+    return D + timedelta(days=n)
 
-    def test_same_month_not_lower_is_blocked(self, monkeypatch, tmp_path):
-        self._setup(monkeypatch, tmp_path, last_alert_date="2026-12-05", last_alert_month="2026-12",
-                    last_alert_pe=20.6, last_alert_tier="MILD_VALUE")
-        ok, why = state_manager.should_send_alert(date(2026, 12, 20), "MILD_VALUE", 20.5,
-                                                  cooldown_days=3, repeat_only_if_lower=True)
-        assert not ok and why.startswith("not_lower_than_last_alert")
 
-    def test_lower_by_1_5_pct_alerts(self, monkeypatch, tmp_path):
-        self._setup(monkeypatch, tmp_path, last_alert_date="2026-12-05", last_alert_month="2026-12",
-                    last_alert_pe=20.6, last_alert_tier="MILD_VALUE")
-        ok, why = state_manager.should_send_alert(date(2026, 12, 10), "MILD_VALUE", 20.29, repeat_only_if_lower=True)
-        assert ok and why.startswith("deeper_dip_detected")
+@pytest.mark.parametrize("disc,step", [(6.99, None), (7.0, 7.0), (8.9, 7.0), (9.0, 9.0), (12.5, 11.0),
+                                       (14.99, 13.0), (15.0, 15.0), (30.0, 15.0), (-3.0, None)])
+def test_ladder_step(disc, step):
+    assert zones.ladder_step(disc) == step
 
-    def test_new_month_alerts_again(self, monkeypatch, tmp_path):
-        self._setup(monkeypatch, tmp_path, last_alert_date="2026-12-05", last_alert_month="2026-12",
-                    last_alert_pe=20.6, last_alert_tier="MILD_VALUE")
-        ok, why = state_manager.should_send_alert(date(2027, 1, 4), "MILD_VALUE", 20.8, repeat_only_if_lower=True)
-        assert ok and why == "new_month_2027-01"
+
+def test_enter_stay_quiet_each_deeper_step_then_exit():
+    ev, st = walk([(day(0), 5.0), (day(1), 7.2), (day(2), 7.5), (day(3), 9.1), (day(4), 8.0),
+                   (day(5), 9.5), (day(6), 11.0), (day(7), 15.3), (day(8), 6.0), (day(9), 5.0)])
+    assert ev == [None, "enter", None, "stronger", None, None, "stronger", "stronger", "exit", None]
+    assert "zone_step" not in st and "zone_alert_step" not in st
+
+
+def test_no_1_5_pct_rule_any_more():
+    # PE 2% lower but still on the same ladder step: no alert
+    ev, _ = walk([(day(0), 7.1), (day(1), 8.9)])
+    assert ev == ["enter", None]
+
+
+def test_reminder_after_7_days_in_zone():
+    ev, _ = walk([(day(0), 7.5)] + [(day(i), 7.6) for i in range(1, 9)])
+    assert ev == ["enter", None, None, None, None, None, None, "reminder", None]
+
+
+def test_new_month_repeat_only_while_in_zone():
+    ev, _ = walk([(date(2026, 11, 27), 8.0), (date(2026, 11, 30), 8.0), (date(2026, 12, 1), 8.0)])
+    assert ev == ["enter", None, "new_month"]
+    ev, _ = walk([(date(2026, 11, 27), 8.0), (date(2026, 11, 30), 3.0), (date(2026, 12, 1), 3.0)])
+    assert ev == ["enter", "exit", None]                 # out of the zone: no new-month message
+
+
+def test_same_nse_date_evaluated_once():
+    ev, st = walk([(day(0), 7.5)])
+    ev2, st2 = zones.decide(st, day(0), 9.5)              # re-run / holiday with the same close
+    assert ev2 is None and st2 == st
+
+
+def test_stronger_records_previous_step():
+    _, st = walk([(day(0), 7.5), (day(1), 11.2)])
+    assert st["zone_alert_prev_step"] == 7.0 and st["zone_alert_step"] == 11.0

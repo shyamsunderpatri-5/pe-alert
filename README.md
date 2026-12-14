@@ -7,7 +7,7 @@ A serverless daily automated job that checks the Nifty 500 PE ratio against its 
 1. **GitHub Actions** runs automatically every trading night (**Monday–Friday at 11:30 PM IST / 18:00 UTC**, cron `0 18 * * 1-5`), evaluating that day's market close.
 2. **data_source.py** fetches genuine live PE history directly from `niftyindices.com`.
 3. **evaluator.py** checks freshness (data must be ≤3 trading days old, IST), drops NaN/duplicate/non-positive PE rows, enforces a hard `>= 2021-04-01` consolidated-PE floor, calculates the 5Y median, and computes `discount % = (median − current) / median × 100`.
-4. **Alerting:** BUY alerts fire only when discount ≥ `margin_pct` (7%), with a 3-day cooldown; Deep Value (≥15%) and deeper dips (≥1.5% below last alerted PE) bypass the cooldown. With `daily_update: true` a status message is sent on other days.
+4. **Alerting (buy situations only, `src/zones.py`):** a message when PE **enters** the buy zone (discount ≥ 7%), reaches a **deeper ladder step** (9 / 11 / 13 / 15% → new invest %), at the **start of a new month** or **7 days** after the last alert while still in the zone, and one short **"buy zone ended"** note. No daily status. A Sunday "bot running" note (`GE/heartbeat.py`) is sent when no buy alert went out that week.
 5. **Never silent on failure:** HTTP 403/timeouts, NSE schema changes, truncated data, or stale PE dates always send an explicit `PE alert job FAILED` message (Telegram falls back to plain text if Markdown is rejected) and fail the GitHub run. If every channel fails, the run fails and alert state is not recorded.
 6. A **state commit** persists alert state; it is skipped when unchanged and retries `pull --rebase` + push up to 5 times, failing the job loudly instead of silently dropping state.
 
@@ -65,11 +65,8 @@ Edit [`config.yaml`](config.yaml) to change:
 | `baseline.method` | median | Median resists outlier rally/crash skew |
 | `baseline.window_years` | 5 | Max 5 years (preserves consolidated PE purity) |
 | `trigger.margin_pct` | 7.0 | Minimum discount to fire alert (7% filters recovery noise, catches meaningful dips only) |
-| `cooldown.monthly_cooldown` | false | Removed calendar-month restriction (alerts fire whenever market is in a dip) |
-| `cooldown.cooldown_days` | 3 | Re-alert reminder every 3 days during an ongoing dip |
-| `cooldown.upgrade_on_deep_value` | true | Bypasses cooldown immediately when market drops into Deep Value (≥15% discount) |
-| `notify.channels` | [telegram, email] | `telegram`, `whatsapp`, `email` |
-| `notify.daily_update` | true | Daily PE status on every trading day; set `false` (and `send_status_when_no_alert: false`) for quiet mode. Errors are ALWAYS alerted |
+| `alerts.reminder_days` | 7 | Reminder while PE stays in the buy zone without reaching a deeper step |
+| `notify.channels` | [telegram] | `telegram`, `whatsapp`, `email`. Errors ("PE alert job FAILED") are ALWAYS sent |
 
 ## Strategy 2 Execution Rules (Capital Deployment)
 

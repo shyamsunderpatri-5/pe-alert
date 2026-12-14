@@ -113,45 +113,21 @@ class TestStaleness:
         assert evaluator.today_ist() == datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
 
 
-# ---------------------------------------------------------------- cooldown
-class TestCooldown:
+# ---------------------------------------------------------------- state file
+class TestState:
     @pytest.fixture(autouse=True)
     def _state(self, monkeypatch, tmp_path):
         self.f = tmp_path / "alert_state.json"
         monkeypatch.setattr(state_manager, "_STATE_FILE", self.f)
 
-    def _ask(self, d, tier="MILD_VALUE", pe=22.0):
-        return state_manager.should_send_alert(as_of=d, current_tier=tier, current_pe=pe,
-                                               cooldown_days=3, deeper_dip_pct=1.5)
-
-    def test_three_day_cooldown_boundaries(self):
-        state_manager.record_alert_sent(date(2026, 11, 2), 22.0, "MILD_VALUE")
-        assert self._ask(date(2026, 11, 2))[0] is False   # same-day rerun
-        assert self._ask(date(2026, 11, 4))[0] is False   # 2 days
-        ok, reason = self._ask(date(2026, 11, 5))         # 3 days
-        assert ok and "cooldown_elapsed_3" in reason
-
-    def test_deep_value_bypasses_cooldown_once(self):
-        state_manager.record_alert_sent(date(2026, 11, 2), 22.0, "MILD_VALUE")
-        ok, reason = self._ask(date(2026, 11, 3), tier="DEEP_VALUE", pe=21.9)
-        assert ok and reason == "tier_upgrade_to_deep_value"
-        state_manager.record_alert_sent(date(2026, 11, 3), 21.9, "DEEP_VALUE")
-        assert self._ask(date(2026, 11, 4), tier="DEEP_VALUE", pe=21.9)[0] is False
-
-    def test_deeper_dip_bypasses_cooldown(self):
-        state_manager.record_alert_sent(date(2026, 11, 2), 22.0, "MILD_VALUE")
-        ok, reason = self._ask(date(2026, 11, 3), pe=21.67)  # exactly 1.5% lower
-        assert ok and reason.startswith("deeper_dip_detected")
-
-    def test_corrupt_last_pe_does_not_crash(self):
-        self.f.write_text(json.dumps({"last_alert_date": "2026-11-02", "last_alert_pe": 0,
-                                      "last_alert_tier": "MILD_VALUE"}), encoding="utf-8")
-        assert self._ask(date(2026, 11, 3))[0] is False
-
     def test_state_write_is_atomic(self):
-        state_manager.record_alert_sent(date(2026, 11, 2), 22.0, "MILD_VALUE")
-        assert json.loads(self.f.read_text())["last_alert_pe"] == 22.0
+        state_manager.save_state({"zone_step": 7.0, "last_pe": 22.0})
+        assert json.loads(self.f.read_text())["last_pe"] == 22.0
         assert not self.f.with_suffix(".json.tmp").exists()
+
+    def test_corrupt_state_starts_fresh(self):
+        self.f.write_text("{not json", encoding="utf-8")
+        assert state_manager.load_state() == {}
 
 
 # ---------------------------------------------------------------- data source failures

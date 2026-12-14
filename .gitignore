@@ -24,3 +24,5 @@ GE/market_watch.jsonl
 
 # IPO module runtime data (cache, snapshots, state)
 ipo/data/
+
+GE/heartbeat_state.json

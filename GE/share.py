@@ -121,6 +121,21 @@ def gold_message(day: date, p24: float, p22: float, prev: tuple[date, float] | N
     return "\n".join(lines)
 
 
+def gold_zone_headline(kind: str, zone: str | None = None) -> str:
+    return {"enter": "🟢🟢 Gold entered the STRONG buy zone" if zone == "strong" else "🟢 Gold entered the buy zone",
+            "stronger": "🟢🟢 Gold moved to the strong buy zone",
+            "reminder": "⏰ Gold still in the buy zone",
+            "exit": "⚪ Gold buy zone ended"}[kind]
+
+
+def pe_zone_headline(kind: str, pct: int | None = None) -> str:
+    return {"enter": "🟢 NIFTY 500 PE entered the buy zone",
+            "stronger": "🟢🟢 NIFTY 500 PE moved to a deeper buy level",
+            "new_month": "🗓 NIFTY 500 PE still in the buy zone (new month)",
+            "reminder": "⏰ NIFTY 500 PE still in the buy zone",
+            "exit": "⚪ NIFTY 500 PE buy zone ended"}.get(kind, "📊 NIFTY 500 PE")
+
+
 def gold_no_rate_message(day: date, holiday: bool) -> str:
     why = "IBJA market holiday" if holiday else "IBJA has not published today's rate"
     return f"🪙 Gold — {day:%d %b %Y}\nNo official IBJA rate today ({why}).\n\n{FOOTER}"
@@ -141,6 +156,8 @@ def pe_message(r, buy_zone_pe: float, margin_pct: float) -> str:
     return "\n".join(lines)
 
 
-WELCOME = ("👋 This channel gets a daily market update:\n"
-           "• Gold: official IBJA 22K/24K rate (after ~12 noon, Mon–Fri), 30-day average and dip level\n"
-           "• NIFTY 500 PE: valuation vs its 5-year median (after ~9:30 PM, Mon–Fri)\n\n" + FOOTER)
+WELCOME = ("👋 This channel gets market buy-zone updates only (no daily posts):\n"
+           "• Gold: when the official IBJA 22K rate enters the buy zone (3%+ below its 30-day average) or the strong "
+           "zone (5%+), a reminder every 7 days while it stays there, and when it leaves\n"
+           "• NIFTY 500 PE: when PE enters the buy zone (7%+ below its 5-year median), each deeper step "
+           "(9/11/13/15%), a reminder every 7 days / new month while it stays there, and when it leaves\n\n" + FOOTER)

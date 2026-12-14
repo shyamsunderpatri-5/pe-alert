@@ -7,17 +7,14 @@ baseline:
 trigger:
   margin_pct: 7.0         # 7.0% margin of safety: alerts fire only when PE is at least 7% below median
 
-cooldown:
-  monthly_cooldown: false      # No calendar-month lock: alerts fire whenever market is in a dip
-  cooldown_days: 3             # (not used while repeat_only_if_lower is true)
-  upgrade_on_deep_value: true  # Always overrides cooldown immediately if market drops into Deep Value
-  repeat_only_if_lower: true  # After a buy alert: re-alert only if PE is 1.5%+ lower, Deep Value, or a new month
-  deeper_dip_pct: 1.5          # Send a fresh alert if PE drops 1.5%+ below the last alerted PE (deeper dip)
+alerts:
+  # Messages only for a buy situation (src/zones.py): PE enters the buy zone (7%+ below median), reaches a deeper
+  # ladder step (9/11/13/15% -> new invest %), a new month or reminder_days pass while still in the zone, and one
+  # short "buy zone ended" note. No daily status. "PE job failed" alerts are always sent.
+  reminder_days: 7
 
 notify:
-  channels: [telegram, email]    # telegram | whatsapp | email
-  daily_update: true             # ENABLED: Send a daily PE summary every trading day regardless of tier
-  send_status_when_no_alert: true # Send status even on fair/expensive days
+  channels: [telegram]           # telegram | whatsapp | email (email removed 2026-12-14: Telegram is enough)
 
 retry:
   attempts: 3
