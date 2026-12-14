@@ -1,8 +1,8 @@
 #!/bin/sh
-# Run one alert job on the Oracle server.  Usage: run.sh gold | pe | bot | watch | ipo | ipo-night
+# Run one alert job on the Oracle server.  Usage: run.sh gold | pe | bot | watch | ipo | ipo-night | growth | growth-backtest
 # Code lives in ~/app (git clone, auto-updated); state + logs live in ~/data (never touched by git).
 APP="$HOME/app"; DATA="$HOME/data"; PY="$HOME/venv/bin/python"
-export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json" SHARE_FILE="$DATA/share.json" MARKET_WATCH_FILE="$DATA/market_watch.jsonl" IPO_DATA_DIR="$DATA/ipo"
+export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json" SHARE_FILE="$DATA/share.json" MARKET_WATCH_FILE="$DATA/market_watch.jsonl" IPO_DATA_DIR="$DATA/ipo" GROWTH_DATA_DIR="$DATA/growth"
 mkdir -p "$DATA/logs"
 # /tmp/jobs.lock keeps the IPO job (the heavy one) from running at the same time as gold or PE on this small
 # server. The IPO job holds it for at most 7 min 20 s (timeout below; a normal run takes about a minute).
@@ -30,5 +30,11 @@ case "$1" in
   ipo)  cd "$APP"     && exec flock -n /tmp/ipo.lock flock -w 120 "$JOBS_LOCK" nice -n 10 timeout -k 20 420 "$PY" -m ipo.ipo_alert >> "$DATA/logs/ipo.log" 2>&1 ;;
   # ipo-night: parses new RHP PDFs and builds the monthly calibration proposal; sends nothing
   ipo-night) cd "$APP" && exec flock -n /tmp/ipo.lock flock -w 600 "$JOBS_LOCK" nice -n 10 timeout -k 60 9000 "$PY" -m ipo.ipo_alert --night >> "$DATA/logs/ipo.log" 2>&1 ;;
-  *)    echo "usage: run.sh gold|pe|bot|watch|ipo|ipo-night" >&2; exit 2 ;;
+  # growth: long-term growth scanner night run (Tue-Sat). Waits up to 1 h for /tmp/jobs.lock (the IPO night job),
+  # so it never overlaps gold/PE/IPO; stops itself by 08:15 IST (growth_config.yaml), timeout is only a backstop.
+  # Telegram ONLY for the one-time first report, a newly qualifying company, and "Growth job FAILED".
+  growth) cd "$APP" && exec flock -n /tmp/growth.lock flock -w 3600 "$JOBS_LOCK" nice -n 15 timeout -k 60 14400 "$PY" -m growth.growth_job --night >> "$DATA/logs/growth.log" 2>&1 ;;
+  # growth-backtest: point-in-time backtest -> PROPOSAL only (applied by /growth approve). Sends nothing.
+  growth-backtest) cd "$APP" && exec flock -n /tmp/growth.lock flock -w 3600 "$JOBS_LOCK" nice -n 15 timeout -k 60 12600 "$PY" -m growth.growth_job --backtest >> "$DATA/logs/growth.log" 2>&1 ;;
+  *)    echo "usage: run.sh gold|pe|bot|watch|ipo|ipo-night|growth|growth-backtest" >&2; exit 2 ;;
 esac

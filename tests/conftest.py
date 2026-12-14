@@ -22,3 +22,13 @@ def _no_live_market_extras(monkeypatch):
 def _ipo_data_dir(monkeypatch, tmp_path):
     """IPO state/cache never touch the real data dir in tests."""
     monkeypatch.setattr(ipo.config, "DATA_DIR", tmp_path / "ipo_data")
+
+
+@pytest.fixture(autouse=True)
+def _growth_data_dir(monkeypatch, tmp_path):
+    """Growth scanner state/prices/cache never touch the real data dir in tests; no secrets needed."""
+    import growth.config
+
+    monkeypatch.setattr(growth.config, "DATA_DIR", tmp_path / "growth_data")
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    monkeypatch.delenv("MASSIVE_API_KEY", raising=False)
