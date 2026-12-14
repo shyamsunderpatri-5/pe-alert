@@ -73,11 +73,11 @@ def _next_step_line(r) -> str:
     d = r.exact_discount()
     deeper = sorted(f for f, _ in pe_pool.LADDER if f > d + 1e-9)
     if not deeper:
-        return "• *Next alert:* PE is at the deepest level (15%+); a reminder in 7 days / next month while in the zone."
+        return "• *Next alert:* PE is at the deepest level (15%+); a reminder every 14 days while in the zone."
     f = deeper[0]
     pe_at = pe_pool.max_pe_at_or_below(r.exact_baseline(), f)
     return (f"• *Next alert:* if PE reaches {pe_at} or lower ({f:g}% below median → invest "
-            f"{pe_pool.invest_percent(f)}%), or a reminder in 7 days / next month while still in the zone.")
+            f"{pe_pool.invest_percent(f)}%), or a reminder 14 days after this one while still in the zone.")
 
 
 def _exit_message(r, margin_pct: float) -> str:

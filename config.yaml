@@ -9,9 +9,10 @@ trigger:
 
 alerts:
   # Messages only for a buy situation (src/zones.py): PE enters the buy zone (7%+ below median), reaches a deeper
-  # ladder step (9/11/13/15% -> new invest %), a new month or reminder_days pass while still in the zone, and one
-  # short "buy zone ended" note. No daily status. "PE job failed" alerts are always sent.
-  reminder_days: 7
+  # ladder step (9/11/13/15% -> new invest %), a new month while still in the zone on a different step than the last
+  # message (different invest %), reminder_days after the last message while still in the zone, and one short
+  # "buy zone ended" note. No daily status. "PE job failed" alerts are always sent.
+  reminder_days: 14
 
 notify:
   channels: [telegram]           # telegram | whatsapp | email (email removed 2026-12-14: Telegram is enough)

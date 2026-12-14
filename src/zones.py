@@ -3,8 +3,9 @@ PE buy-zone alerts: a message only when something changes for a buyer.
 
     enter      PE reaches the buy zone (first ladder step, 7% below median)
     stronger   PE reaches a deeper ladder step than the last alert (9 / 11 / 13 / 15%) -> new invest %
-    new_month  first evaluation of a new month while still in the zone (new monthly money)
-    reminder   still in the zone REMIND_DAYS after the last alert
+    new_month  first evaluation of a new month while still in the zone, only when PE is on a different ladder step
+               than in the last message (so a different invest % applies); otherwise the reminder covers it
+    reminder   still in the zone REMIND_DAYS (14) after the last alert
     exit       PE leaves the zone (one short message)
 
 Falling back to a shallower step inside the zone sends nothing, and a step already alerted does not alert again
@@ -17,7 +18,7 @@ from datetime import date
 
 import pool as pe_pool
 
-REMIND_DAYS = 7
+REMIND_DAYS = 14
 BUY_EVENTS = ("enter", "stronger", "new_month", "reminder")
 
 
@@ -42,7 +43,7 @@ def decide(state: dict, as_of: date, discount_pct: float, remind_days: int = REM
     if step is None:
         if prev is not None:
             ev = "exit"
-            for k in ("zone_step", "zone_since", "zone_alert_step", "zone_alert_date"):
+            for k in ("zone_step", "zone_since", "zone_alert_step", "zone_alert_date", "zone_msg_step"):
                 st.pop(k, None)
     else:
         if prev is None:
@@ -50,7 +51,7 @@ def decide(state: dict, as_of: date, discount_pct: float, remind_days: int = REM
             st["zone_since"] = as_of.isoformat()
         elif alerted is None or step > alerted:
             ev = "stronger"
-        elif last and last[:7] != as_of.isoformat()[:7]:
+        elif last and last[:7] != as_of.isoformat()[:7] and step != st.get("zone_msg_step", alerted):
             ev = "new_month"
         elif last and (as_of - date.fromisoformat(last)).days >= remind_days:
             ev = "reminder"
@@ -61,5 +62,6 @@ def decide(state: dict, as_of: date, discount_pct: float, remind_days: int = REM
             # message at a shallower step must not let the same deeper step alert again
             st["zone_alert_step"] = max(step, alerted) if alerted is not None else step
             st["zone_alert_date"] = as_of.isoformat()
+            st["zone_msg_step"] = step          # the step (invest %) the last message told you
     st["last_eval_as_of"] = as_of.isoformat()
     return ev, st

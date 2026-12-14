@@ -160,4 +160,4 @@ WELCOME = ("👋 This channel gets market buy-zone updates only (no daily posts)
            "• Gold: when the official IBJA 22K rate enters the buy zone (3%+ below its 30-day average) or the strong "
            "zone (5%+), a reminder every 7 days while it stays there, and when it leaves\n"
            "• NIFTY 500 PE: when PE enters the buy zone (7%+ below its 5-year median), each deeper step "
-           "(9/11/13/15%), a reminder every 7 days / new month while it stays there, and when it leaves\n\n" + FOOTER)
+           "(9/11/13/15%), a reminder every 14 days while it stays there, and when it leaves\n\n" + FOOTER)
