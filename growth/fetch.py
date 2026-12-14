@@ -132,9 +132,12 @@ class GrowthFetcher(Fetcher):
                         time.sleep(wait)
                         continue
                     raise self._fail(source, url, "HTTP 429 (rate limited) after back-off")
-                if r.status_code == 403:
+                if r.status_code in (401, 403):
+                    if host.endswith("massive.com") or host.endswith("polygon.io"):
+                        # Massive answers 403 for dates outside the plan (today / beyond 2 yrs): not a block
+                        raise self._fail(source, url, f"HTTP {r.status_code} (not authorized for this request)")
                     self.blocked_hosts.add(host)
-                    raise self._fail(source, url, "HTTP 403 (blocked)")
+                    raise self._fail(source, url, f"HTTP {r.status_code} (blocked)")
                 if r.status_code == 404:
                     raise self._fail(source, url, "HTTP 404")
                 r.raise_for_status()

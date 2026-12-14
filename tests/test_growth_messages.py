@@ -147,3 +147,34 @@ def test_sec_requires_user_agent_and_never_uses_browser_ua(monkeypatch):
                         seen.append(headers) or _Resp(200, b'{"ok": 1}'))
     assert f.get("https://data.sec.gov/submissions/CIK0000000001.json", "sec", "sec_meta", as_json=True) == {"ok": 1}
     assert seen[0]["User-Agent"] == "Test App test@example.com"
+
+
+def test_massive_403_on_latest_day_is_skipped_not_fatal(monkeypatch):
+    from datetime import date
+
+    cfg = load_config(with_approved=False)
+    cfg["limits"]["price_backfill_days_us"] = 6
+    today = date(2026, 12, 15)                      # Tuesday IST
+    asked = []
+
+    def fake_fetch(f, cfg_, d, keep):
+        asked.append(d)
+        if d == date(2026, 12, 14):
+            raise fetch.FetchError("massive: HTTP 403 (not authorized for this request)")
+        return {"AAA": (10.0, 1e6), "SPY": (600.0, 1e9)}
+    monkeypatch.setattr(pipeline.massive, "fetch_day", fake_fetch)
+    r = pipeline.update_prices_us(None, cfg, today, {"AAA"}, pipeline.Budget(3600, 10_000))
+    assert date(2026, 12, 11) in asked and r["days_added"] >= 3   # kept going past the 403 day
+    assert "2026-12-14" not in store.done_days("US")              # retried on the next run
+
+
+def test_massive_403_does_not_block_host(monkeypatch):
+    monkeypatch.setenv("MASSIVE_API_KEY", "k")
+    cfg = load_config(with_approved=False)
+    f = fetch.GrowthFetcher(cfg, data_path("cache", "x").parent)
+    f._robots["https://api.massive.com"] = None
+    monkeypatch.setattr(f._session, "get", lambda url, timeout=None, headers=None, stream=None: _Resp(403))
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    with pytest.raises(fetch.FetchError):
+        f.get_bytes("https://api.massive.com/v2/x", "massive", "massive")
+    assert "api.massive.com" not in f.blocked_hosts

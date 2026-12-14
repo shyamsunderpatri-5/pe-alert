@@ -323,6 +323,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--price-days-us", type=int, help="US price backfill days (Massive: 5 calls/min)")
     ap.add_argument("--bt-start-in", type=int, help="first backtest year for India")
     a = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # dry-run messages contain emoji (Windows consoles are not UTF-8)
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-7s  %(name)s  %(message)s")
     for noisy in ("urllib3", "requests", "pypdf"):
         logging.getLogger(noisy).setLevel(logging.WARNING)  # never log request details

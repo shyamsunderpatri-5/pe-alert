@@ -132,8 +132,10 @@ def update_prices_us(f: GrowthFetcher, cfg: dict, today: date, keep: set[str], b
         try:
             rows = massive.fetch_day(f, cfg, d, keep | {proxy})
         except FetchError as exc:
-            if "403" in str(exc) or "NOT_AUTHORIZED" in str(exc) or "401" in str(exc):
-                break  # beyond the plan's history (or key problem): stop, logged by the fetcher
+            if "403" in str(exc) or "401" in str(exc):
+                if (today - d).days <= 4:
+                    continue  # the latest session is not end-of-day yet on the free tier: try again next run
+                break  # beyond the plan's history (or a key problem): stop, logged by the fetcher
             continue
         if rows is None:
             if (today - d).days >= 4:  # an empty recent day may simply not be published yet
