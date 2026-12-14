@@ -67,3 +67,12 @@ def test_same_nse_date_evaluated_once():
 def test_stronger_records_previous_step():
     _, st = walk([(day(0), 7.5), (day(1), 11.2)])
     assert st["zone_alert_prev_step"] == 7.0 and st["zone_alert_step"] == 11.0
+
+
+def test_step_already_alerted_never_repeats_after_new_month_or_reminder():
+    # Sep/Oct 2026 replay: 9% alerted, new month at 8.6%, back to 9.6% -> must NOT alert 9% again
+    ev, st = walk([(date(2026, 9, 24), 7.4), (date(2026, 9, 29), 9.2), (date(2026, 10, 1), 8.6),
+                   (date(2026, 10, 8), 9.6), (date(2026, 10, 15), 7.4), (date(2026, 10, 21), 9.6),
+                   (date(2026, 10, 23), 11.5)])
+    assert ev == ["enter", "stronger", "new_month", "reminder", "reminder", None, "stronger"]   # 8 Oct: 7 days after 1 Oct
+    assert st["zone_alert_step"] == 11.0

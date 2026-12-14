@@ -7,7 +7,8 @@ PE buy-zone alerts: a message only when something changes for a buyer.
     reminder   still in the zone REMIND_DAYS after the last alert
     exit       PE leaves the zone (one short message)
 
-Falling back to a shallower step inside the zone sends nothing. Each NSE date is evaluated once.
+Falling back to a shallower step inside the zone sends nothing, and a step already alerted does not alert again
+until PE has left the zone. Each NSE date is evaluated once.
 """
 
 from __future__ import annotations
@@ -56,6 +57,9 @@ def decide(state: dict, as_of: date, discount_pct: float, remind_days: int = REM
         st["zone_step"] = step
         if ev:
             st["zone_alert_prev_step"] = alerted
-            st["zone_alert_step"], st["zone_alert_date"] = step, as_of.isoformat()
+            # the deepest step already alerted stays "used" until PE leaves the zone: a new-month or reminder
+            # message at a shallower step must not let the same deeper step alert again
+            st["zone_alert_step"] = max(step, alerted) if alerted is not None else step
+            st["zone_alert_date"] = as_of.isoformat()
     st["last_eval_as_of"] = as_of.isoformat()
     return ev, st
