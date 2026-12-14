@@ -129,6 +129,16 @@ def _indexes(f: Fetcher, cfg: dict) -> tuple[dict, dict, dict]:
     return cg, ic, iw
 
 
+def log_verdict_gmp(a: dict) -> None:
+    """Record the GMP the 2:30 PM verdict used, for every IPO, so calibration can measure verdict-time GMP."""
+    p, ipo = a["prediction"], a["ipo"]
+    g = p.get("gmp") or {}
+    st.log_verdict_gmp({"ts": a.get("ts"), "name": ipo["name"], "symbol": ipo.get("symbol"),
+                        "issue_price": ipo.get("price_high"), "gmp": g.get("value"), "pct": g.get("pct"),
+                        "method": p.get("gmp_source"), "sources": g.get("sources"),
+                        "subscription": ipo.get("subscription"), "listing_date": ipo.get("listing_date")})
+
+
 def store_prediction(a: dict) -> None:
     p, ipo = a["prediction"], a["ipo"]
     if p.get("base") is None:
@@ -233,6 +243,7 @@ def run(cfg: dict, now: datetime, dry_run: bool, force_weekly: bool = False) -> 
                 text = messages.final_verdict(a, f"FINAL VERDICT — subscription as of {a.get('sub_note') or now.strftime('%H:%M')}")
                 if not dry_run:
                     store_prediction(a)
+                    log_verdict_gmp(a)
             elif kind == "last_call":
                 text = messages.last_call(a)
                 if not dry_run:

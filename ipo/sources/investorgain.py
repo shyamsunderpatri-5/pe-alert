@@ -121,7 +121,7 @@ def parse_tracker(page: str) -> list[dict]:
             "listing_open": lp, "listing_close": lc,
             "listing_gain_pct": r.get("~str_listing_gain_in_per") if isinstance(r.get("~str_listing_gain_in_per"), (int, float)) else None,
             "close_gain_pct": r.get("~str_closing_gain_in_per") if isinstance(r.get("~str_closing_gain_in_per"), (int, float)) else None,
-            "size_cr": _first_num(r.get("Size")),
+            "size_cr": _first_num(r.get("Size")), "gmp_path": r.get("~URLRewrite_Folder_Name") or None,
         })
     return out
 
@@ -131,8 +131,8 @@ def live(f: Fetcher, cfg: dict) -> list[dict]:
     return parse_live(f.get(cfg["sources"]["investorgain"]["live"], SRC, "investorgain"))
 
 
-def trend(f: Fetcher, cfg: dict, path: str, ref: date) -> list[list]:
-    return parse_ipo_trend(f.get(cfg["sources"]["investorgain"]["ipo"].format(path=path), SRC, "investorgain"), ref)
+def trend(f: Fetcher, cfg: dict, path: str, ref: date, ttl: str = "investorgain") -> list[list]:
+    return parse_ipo_trend(f.get(cfg["sources"]["investorgain"]["ipo"].format(path=path), SRC, ttl), ref)
 
 
 def tracker(f: Fetcher, cfg: dict, year: int, ttl: str = "investorgain") -> list[dict]:

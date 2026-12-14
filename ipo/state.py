@@ -138,3 +138,27 @@ def accuracy(since: date | None = None) -> dict:
 
 def week_start(today: date) -> date:
     return today - timedelta(days=today.weekday())
+
+
+# -- GMP used at the 2:30 PM verdict (future calibrations use this, not the last GMP before listing) ----------
+def log_verdict_gmp(rec: dict) -> None:
+    with open(data_path("verdict_gmp.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def verdict_gmp_log() -> dict:
+    """{symbol or normalised name: latest record}."""
+    from .models import norm_name
+
+    p = data_path("verdict_gmp.jsonl")
+    out: dict = {}
+    if p.is_file():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("symbol"):
+                out[r["symbol"]] = r
+            out[norm_name(r["name"])] = r
+    return out

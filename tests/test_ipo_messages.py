@@ -32,9 +32,9 @@ def test_final_verdict_matches_the_agreed_layout():
     assert lines[0] == "<b>🟢 STRONG APPLY — Good Industries Limited (Mainboard)</b>"
     assert lines[1] == "Price: ₹190–200 | Lot: 75 shares = ₹15,000 | Closes: Mon 14 Dec 5 PM"
     assert lines[2].startswith("📊 Subscription: QIB 120x | NII 60x (bHNI 70x, sHNI 45x) | Retail 15x | Total 70x")
-    # investorgain gives a time, ipowatch only a date: the timestamped source is used, both are shown
-    assert lines[3] == "💹 GMP used: ₹70 (35.0%) — investorgain (has a time; others date only) ↑ rising | After haircut: ~23%"
-    assert lines[4] == "   [investorgain ₹70 @ 14-Dec 18:00 / ipowatch ₹68 @ 14 Dec 2026, time unknown (not used)]"
+    # ipowatch gives only a date, but the same day as investorgain: both count, the lower is used
+    assert lines[3] == "💹 GMP used: ₹68 (34.0%) — lower of 2 ↑ rising | After haircut: ~26%"
+    assert lines[4] == "   [investorgain ₹70 @ 14-Dec 18:00 / ipowatch ₹68 @ 14 Dec 2026, time unknown]"
     for prefix in ("🎯 Expected listing:", "✅ P(list above issue):", "🎟 1-lot allotment chance:",
                    "💰 Expected profit/lot if allotted:", "🏢 Long-term: Yes", "⚠️ Red flags: None", "Confidence: "):
         assert any(l.startswith(prefix) for l in lines), prefix

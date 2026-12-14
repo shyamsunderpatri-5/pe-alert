@@ -10,6 +10,7 @@ sender. It never applies for IPOs.
 
 ```bash
 python -m ipo.ipo_alert                       # scheduled run (cron, every 15 min on weekdays)
+python -m ipo.ipo_alert --night               # night job (01:30): parse new RHPs, build monthly calibration
 python -m ipo.ipo_alert --dry-run             # same, printed, nothing marked as sent
 python -m ipo.ipo_alert --preview             # final-verdict / new-IPO message for every tracked IPO, now
 python -m ipo.ipo_alert --report lalbaba      # full rule-by-rule report
@@ -48,7 +49,7 @@ Each alert is sent once (`sent.json`). Telegram commands: `/ipo list`, `/ipo <na
 | investorgain.com | live GMP, daily GMP trend, GMP-vs-listing tracker (backtest + listing results) | GMP source 1 |
 | ipowatch.in | live GMP | GMP source 2 |
 | ipocentral.in | GMP history, revenue | optional; returned HTTP 403 to automated clients on 2026-12-14 |
-| RHP PDF (NSE archive) | operating cash flow, pledge, litigation, related-party %, customer concentration, receivables | best-effort text extraction, cached |
+| RHP PDF (NSE archive) | operating cash flow, pledge, litigation, related-party %, customer concentration, receivables | best-effort text extraction; parsed once per IPO by the night job, never during daytime runs |
 
 Every fetch checks robots.txt, waits 2 s between requests to a host, times out, retries (except on HTTP 403, which is
 respected), and caches. A failed source makes its fields N/A and lowers confidence — numbers are never invented.
@@ -61,3 +62,22 @@ Kostak / subject-to-sauda rates are not published by these sources and show as N
 * **Long-term quality score** (R1–R17, R19): issue structure, financials, valuation, governance.
 * Weights, thresholds and the verdict bands are in `ipo_config.yaml`. A 50–60 listing score is ⚪ NEUTRAL.
 * P(list above issue) comes only from an **approved** backtest bucket with n ≥ 20; otherwise N/A and Low confidence.
+
+
+## Timing and the server
+
+* Daytime runs stop downloading after 5 minutes (`limits` in the config) and are killed at 7 min 20 s by `run.sh`.
+  The 2:30 PM verdict and 4:15 PM last call refetch only live subscription + GMP (everything else from cache), so
+  they go out within 10 minutes of the slot.
+* The night job (`run.sh ipo-night`, 01:30) parses each new IPO's RHP once and builds the monthly calibration
+  proposal. It sends nothing.
+* gold, PE and IPO share `/tmp/jobs.lock`: gold and PE wait for a running IPO job (at most 8 min) and then run;
+  they are never skipped because of it.
+
+## GMP choice
+
+Sources that give a time are preferred. A source that gives only a date (ipowatch) is shown as "time unknown" and
+is used when it is from the same day as the timestamped one. Among the sources used: one → it, two → the lower,
+three or more → the median. The haircut (default 25%) is applied to that value. The GMP used by each 2:30 PM
+verdict is logged to `verdict_gmp.jsonl`; calibration uses it (or the GMP history at bidding close), never the
+tracker's last GMP, which can include listing-morning information.

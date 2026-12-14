@@ -71,10 +71,10 @@ def test_healthy_ipo_is_strong_apply():
     assert a["long_term"] == "Yes"
     assert a["red_flags"] == []
     p = a["prediction"]
-    assert p["gmp"]["value"] == 70 and p["gmp"]["from"] == "investorgain"   # timestamped source beats date-only
-    assert p["base"] == pytest.approx(200 + 70 * 0.65)
-    assert p["low"] == pytest.approx(200 + 70 * 0.35) and p["high"] == 270
-    assert p["profit_base"] == round(70 * 0.65 * 75)
+    assert p["gmp"]["value"] == 68 and p["gmp_source"] == "lower of 2"     # same-day sources: the lower one
+    assert p["base"] == pytest.approx(200 + 68 * 0.75)
+    assert p["low"] == pytest.approx(200 + 68 * 0.35) and p["high"] == 268
+    assert p["profit_base"] == round(68 * 0.75 * 75)
     assert p["p_above"] is None          # no approved calibration
     assert a["confidence"] == "Low"      # ...so confidence is Low
 
@@ -131,12 +131,16 @@ def test_gmp_choice_lower_of_two_median_of_three():
     label, g = rules.pick_gmp(three)
     assert (label, g["value"]) == ("median of 3", 88)
     assert g["pct"] == pytest.approx(44.0)
-    # a source with a time is preferred over date-only ones, even when it is higher
-    mixed = healthy(gmp={"investorgain": {"value": 95, "updated": "14-Dec 18:00"},
-                         "ipowatch": {"value": 82, "updated": "14 Dec 2026"}})
-    label, g = rules.pick_gmp(mixed)
-    assert g["value"] == 95 and g["sources"]["ipowatch"] == {"value": 82, "updated": "14 Dec 2026",
+    # a date-only source from an older day is not used; from the same day it is (lower wins)
+    older = healthy(gmp={"investorgain": {"value": 95, "updated": "14-Dec 18:00"},
+                         "ipowatch": {"value": 82, "updated": "13 Dec 2026"}})
+    label, g = rules.pick_gmp(older)
+    assert g["value"] == 95 and g["sources"]["ipowatch"] == {"value": 82, "updated": "13 Dec 2026",
                                                               "timed": False, "used": False}
+    same_day = healthy(gmp={"investorgain": {"value": 95, "updated": "14-Dec 18:00"},
+                            "ipowatch": {"value": 82, "updated": "14 Dec 2026"}})
+    assert rules.pick_gmp(same_day)[:1] == ("lower of 2",) and rules.pick_gmp(same_day)[1]["value"] == 82
+    assert rules.gmp_day("2026-12-14T09:00:00+05:30") == rules.gmp_day("14-Dec 18:00") == (12, 14)
     both_timed = healthy(gmp={"investorgain": {"value": 95, "updated": "14-Dec 18:00"},
                               "ipowatch": {"value": 82, "updated": "14-Dec 17:30"}})
     assert rules.pick_gmp(both_timed)[1]["value"] == 82
@@ -174,7 +178,7 @@ def test_p_above_uses_joint_bucket_when_n_is_enough():
     c["_calibration"] = _cal()
     p = scoring.predict(healthy(), c, stage_final=True)
     assert p["p_above"] == 88.0 and "n=34" in p["p_bucket"]
-    assert p["base"] == pytest.approx(200 + 70 * 0.7)
+    assert p["base"] == pytest.approx(200 + 68 * 0.7)
 
 
 def test_p_above_skips_small_buckets():

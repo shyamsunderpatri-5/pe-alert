@@ -52,7 +52,7 @@ schedule:
 # Data sources (robots.txt checked at build time and again at runtime; disallowed URLs are never fetched)
 # ---------------------------------------------------------------------------
 limits:
-  run_seconds: 420                # any daytime run: downloads stop after 7 min (cron runs every 15 min)
+  run_seconds: 300                # any daytime run: downloads stop after 5 min (run.sh kills it at 7 min)
   urgent_send_within_minutes: 10  # 2:30 PM verdict out by 2:40, 4:15 PM last call out by 4:25
   urgent_reserve_seconds: 90      # time kept back for scoring + sending
   night_seconds: 7200             # night job (RHP parsing, calibration)
@@ -185,7 +185,9 @@ verdict:
 
 prediction:
   min_bucket_n: 20                   # buckets with fewer IPOs are not used; defaults + Low confidence instead
-  default_haircut: 0.35              # base listing gain = GMP × (1 − haircut) until a calibration is approved
+  default_haircut: 0.25              # base listing gain = GMP × (1 − haircut) until a calibration is approved
+                                     # (set 14 Dec 2026; backtest on last GMP said 8% but that GMP has look-ahead)
+  min_haircut: 0.25                  # floor: an approved calibration cannot set the base haircut below this
   default_low_haircut: 0.65
   default_high_haircut: 0.0
   default_loss_pct: 8.0              # average loss when an IPO lists below issue (default)

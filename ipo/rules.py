@@ -431,6 +431,21 @@ def r23_total(ipo, c, final) -> RuleResult:
 _HAS_TIME = re.compile(r"\d{1,2}:\d{2}")
 
 
+_MON = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def gmp_day(updated) -> tuple[int, int] | None:
+    """(month, day) from '14-Dec 18:00', '14 Dec 2026', '2026-12-14T..'; None if unknown."""
+    t = str(updated or "")
+    m = re.match(r"\d{4}-(\d{2})-(\d{2})", t)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = re.search(r"(\d{1,2})[- ]([A-Za-z]{3})", t)
+    if m and m.group(2).lower() in _MON:
+        return _MON[m.group(2).lower()], int(m.group(1))
+    return None
+
+
 def has_time(updated) -> bool:
     return bool(updated) and bool(_HAS_TIME.search(str(updated)))
 
@@ -451,13 +466,15 @@ def pick_gmp(ipo: IPO) -> tuple[str | None, dict | None]:
                                                                       "timed": True, "used": True}}}
         return None, None
     timed = {k: v for k, v in live.items() if has_time(v.get("updated"))}
-    pool = timed or live
+    days = {gmp_day(v.get("updated")) for v in timed.values()} - {None}
+    # a date-only source is used when it is from the same day as a timestamped one (then the lower value wins)
+    pool = {k: v for k, v in live.items() if k in timed or gmp_day(v.get("updated")) in days} if timed else live
     srcs = {k: {"value": v["value"], "updated": v.get("updated"), "timed": k in timed, "used": k in pool}
             for k, v in live.items()}
     ordered = sorted(pool.items(), key=lambda kv: kv[1]["value"])
     if len(ordered) == 1:
         name, g = ordered[0]
-        label = name + (" (has a time; others date only)" if len(live) > 1 else "")
+        label = name + (" (has a time; others date only/older)" if len(live) > 1 else "")
     elif len(ordered) == 2:
         label, (name, g) = "lower of 2", ordered[0]
     else:
@@ -519,7 +536,11 @@ def haircut(c: dict) -> dict:
     cal = c.get("_calibration") or {}
     h = cal.get("haircut") or {}
     p = c["prediction"]
-    return {"base": h.get("base", p["default_haircut"]), "low": h.get("low", p["default_low_haircut"]),
+    base = h.get("base", p["default_haircut"])
+    floor = p.get("min_haircut")
+    if floor is not None and base < floor:  # an approved calibration never lowers the haircut below the floor
+        base = floor
+    return {"base": base, "low": max(h.get("low", p["default_low_haircut"]), base),
             "high": h.get("high", p["default_high_haircut"]), "calibrated": bool(h)}
 
 

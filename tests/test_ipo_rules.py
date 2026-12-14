@@ -224,11 +224,11 @@ def test_r25_trend_directions():
 
 
 def test_r26_haircut_default_and_calibrated():
-    r = rules.r26_haircut(healthy(), C)  # timestamped GMP 35% x (1 - 0.35)
-    assert r.status == "PASS" and "22.8%" in r.detail and "default" in r.detail
+    r = rules.r26_haircut(healthy(), C)  # lower same-day GMP 34% x (1 - 0.25)
+    assert r.status == "PASS" and "25.5%" in r.detail and "default" in r.detail
     c2 = cfg()
     c2["_calibration"] = {"haircut": {"base": 0.8, "low": 0.95, "high": 0.5}}
-    r2 = rules.r26_haircut(healthy(), c2)  # 35% x 0.2 = 7%
+    r2 = rules.r26_haircut(healthy(), c2)  # 34% x 0.2 = 6.8%
     assert r2.status == "WARN" and "default" not in r2.detail
 
 
@@ -253,3 +253,9 @@ def test_r29_recent_listings():
     cold = {"recent": {"n": 10, "avg_gain": -2.0, "positive_pct": 40.0}}
     assert rules.r29_recent(cold, C).status == "FAIL"
     assert rules.r29_recent({}, C).status == "NA"
+
+
+def test_calibrated_haircut_never_below_floor():
+    c2 = {**C, "_calibration": {"haircut": {"base": 0.10, "low": 0.42, "high": -0.19, "n": 197}}}
+    h = rules.haircut(c2)
+    assert h["base"] == 0.25 and h["low"] == 0.42 and h["calibrated"]

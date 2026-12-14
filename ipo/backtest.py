@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-from datetime import date
+from datetime import date, timedelta
 from statistics import mean, median
 
 from . import rules
 from .config import data_path
+from .models import norm_name
+from .state import verdict_gmp_log
 from .fetch import Fetcher, FetchError
 from .scoring import bucket_label
 from .sources import investorgain, nse
@@ -25,11 +27,44 @@ def _row_key(r: dict) -> str:
     return f"{r.get('symbol') or r['name']}|{r['listing_date']}"
 
 
+def close_day(listing: date) -> date:
+    """Bidding close day under T+3: three weekdays before listing (exchange holidays ignored — may be a day off)."""
+    d, n = listing, 0
+    while n < 3:
+        d -= timedelta(days=1)
+        if d.weekday() < 5:
+            n += 1
+    return d
+
+
+def gmp_timing(trend: list[list], listing_iso: str, issue: float) -> dict:
+    """From the dated GMP history: GMP at bidding close (what the 2:30 PM verdict sees), the evening before
+    listing, and on listing day itself (the tracker's 'last GMP' — may include listing-morning information)."""
+    close_iso = close_day(date.fromisoformat(listing_iso)).isoformat()
+    at_close = next((g for d, g in trend if d <= close_iso), None)       # trend is newest first
+    eve = next((g for d, g in trend if d < listing_iso), None)
+    on_day = next((g for d, g in trend if d == listing_iso), None)
+    pct = (lambda g: round(g / issue * 100, 2) if g is not None and issue else None)
+    return {"gmp_timing": True, "gmp_close": at_close, "gmp_close_pct": pct(at_close), "gmp_eve": eve,
+            "gmp_eve_pct": pct(eve), "gmp_listing_day": on_day, "close_day": close_iso}
+
+
+def _timing(f: Fetcher, cfg: dict, r: dict) -> dict:
+    if not r.get("gmp_path"):
+        return {"gmp_timing": True}
+    try:
+        trend = investorgain.trend(f, cfg, r["gmp_path"], date.fromisoformat(r["listing_date"]), ttl="nse_history")
+    except FetchError:
+        return {"gmp_timing": True}
+    return gmp_timing(trend, r["listing_date"], r["issue_price"])
+
+
 def build_dataset(f: Fetcher, cfg: dict, today: date, years: int = 3) -> list[dict]:
     """One IPO at a time, each finished row appended to a checkpoint file (JSONL) at once.
 
     A crash, a kill or a reboot loses at most the IPO being fetched: the next run skips every row already in the
-    checkpoint. Only the small list of IPOs to do and the finished rows are held in memory.
+    checkpoint (a later line for the same IPO replaces an earlier one). Only the small list of IPOs to do and the
+    finished rows are held in memory.
     """
     ckpt = data_path("backtest_progress.jsonl")
     done: dict[str, dict] = {}
@@ -41,6 +76,7 @@ def build_dataset(f: Fetcher, cfg: dict, today: date, years: int = 3) -> list[di
             except (ValueError, KeyError):
                 continue  # a half-written last line from a crash
     todo: list[dict] = []
+    upgrade: list[dict] = []  # rows saved before the dated GMP history was collected
     for y in range(today.year - years + 1, today.year + 1):
         ttl = "investorgain" if y == today.year else "nse_history"
         try:
@@ -48,11 +84,25 @@ def build_dataset(f: Fetcher, cfg: dict, today: date, years: int = 3) -> list[di
         except FetchError as exc:
             logger.warning("tracker %s unavailable: %s", y, exc)
             continue
-        todo += [r for r in rows if r["board"] == "mainboard" and r["listing_open"] and r["issue_price"]
-                 and date.fromisoformat(r["listing_date"]) < today and _row_key(r) not in done]
+        for r in rows:
+            if not (r["board"] == "mainboard" and r["listing_open"] and r["issue_price"]
+                    and date.fromisoformat(r["listing_date"]) < today):
+                continue
+            k = _row_key(r)
+            if k not in done:
+                todo.append(r)
+            elif not done[k].get("gmp_timing"):
+                upgrade.append({**done[k], "gmp_path": r.get("gmp_path")})
         del rows
-    logger.info("backtest dataset: %d done before, %d to fetch", len(done), len(todo))
+    logger.info("backtest dataset: %d done before, %d to fetch, %d to add GMP history", len(done), len(todo), len(upgrade))
     with open(ckpt, "a", encoding="utf-8") as out:
+        for i, r in enumerate(upgrade, 1):
+            rec = {**r, **_timing(f, cfg, r)}
+            out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            out.flush()
+            done[rec["_key"]] = rec
+            if i % 25 == 0 or i == len(upgrade):
+                logger.info("backtest GMP history: %d/%d", i, len(upgrade))
         for i, r in enumerate(todo, 1):
             rec = {**r, "_key": _row_key(r),
                    "gmp_pct": round(r["last_gmp"] / r["issue_price"] * 100, 2) if r["last_gmp"] is not None else None,
@@ -70,6 +120,7 @@ def build_dataset(f: Fetcher, cfg: dict, today: date, years: int = 3) -> list[di
                     rec["brlms"] = nse.detail(f, cfg, r["symbol"], "EQ", ttl="nse_history").get("brlms", [])
                 except FetchError:
                     pass
+            rec.update(_timing(f, cfg, r))
             out.write(json.dumps(rec, ensure_ascii=False) + "\n")
             out.flush()
             done[rec["_key"]] = rec
@@ -118,41 +169,81 @@ def _quantile(xs: list[float], q: float) -> float:
     return s[lo] + (s[hi] - s[lo]) * (pos - lo)
 
 
+def _vt_gmp(r: dict, logged: dict) -> tuple[float | None, str | None]:
+    """GMP as seen at the 2:30 PM verdict: our own log when we have it, else the history's close-day value."""
+    own = logged.get(r.get("symbol") or "") or logged.get(norm_name(r["name"]))
+    if own and own.get("pct") is not None:
+        return own["pct"], "logged"
+    if r.get("gmp_close_pct") is not None:
+        return r["gmp_close_pct"], "history"
+    if r.get("gmp_eve_pct") is not None:  # free history shows only the last 3 days: the evening before listing
+        return r["gmp_eve_pct"], "eve"
+    return None, None
+
+
+def _edges_labels(edges: list[float]) -> list[str]:
+    return [bucket_label((lo + hi) / 2 if hi < 1000 else lo, edges) for lo, hi in zip(edges, edges[1:])]
+
+
+def _haircut(pairs: list[tuple[float, float]], nmin: int) -> dict | None:
+    ratios = [gain / g for g, gain in pairs if g is not None and g >= 5]
+    if len(ratios) < nmin:
+        return {"n": len(ratios)} if ratios else None
+    return {"base": round(1 - median(ratios), 3), "low": round(1 - _quantile(ratios, 0.25), 3),
+            "high": round(1 - _quantile(ratios, 0.75), 3), "n": len(ratios)}
+
+
 def calibrate(rows: list[dict], cfg: dict, today: date) -> dict:
     p = cfg["prediction"]
     nmin = p["min_bucket_n"]
-    buckets: dict = {"qib": {}, "gmp": {}, "joint": {}}
-    groups: dict = {"qib": {}, "gmp": {}, "joint": {}}
+    logged = verdict_gmp_log()
+    for r in rows:
+        r["gmp_vt_pct"], r["gmp_vt_src"] = _vt_gmp(r, logged)
+    qlabels, glabels = _edges_labels(p["qib_buckets"]), _edges_labels(p["gmp_buckets"])
+    groups: dict = {"qib": {k: [] for k in qlabels}, "gmp": {k: [] for k in glabels},
+                    "joint": {f"{q}|{g}": [] for q in qlabels for g in glabels}}
     for r in rows:
         g = r["listing_gain"]
         qb = bucket_label(r["qib"], p["qib_buckets"]) if r.get("qib") is not None else None
-        gb = bucket_label(r["gmp_pct"], p["gmp_buckets"]) if r.get("gmp_pct") is not None else None
+        gb = bucket_label(r["gmp_vt_pct"], p["gmp_buckets"]) if r.get("gmp_vt_pct") is not None else None
         if qb:
-            groups["qib"].setdefault(qb, []).append(g)
+            groups["qib"][qb].append(g)
         if gb:
-            groups["gmp"].setdefault(gb, []).append(g)
+            groups["gmp"][gb].append(g)
         if qb and gb:
-            groups["joint"].setdefault(f"{qb}|{gb}", []).append(g)
+            groups["joint"][f"{qb}|{gb}"].append(g)
+    buckets: dict = {"qib": {}, "gmp": {}, "joint": {}}
     for kind, grp in groups.items():
         for k, gains in grp.items():
-            buckets[kind][k] = {**_stats(gains), "used": len(gains) >= nmin}
+            buckets[kind][k] = {**_stats(gains), "used": len(gains) >= nmin} if gains else {"n": 0, "used": False}
 
-    # GMP haircut: how much of the last GMP actually showed up at the listing open
-    ratios = [r["listing_gain"] / r["gmp_pct"] for r in rows if r.get("gmp_pct") and r["gmp_pct"] >= 5]
-    haircut = None
-    if len(ratios) >= nmin:
-        haircut = {"base": round(1 - median(ratios), 3), "low": round(1 - _quantile(ratios, 0.25), 3),
-                   "high": round(1 - _quantile(ratios, 0.75), 3), "n": len(ratios)}
+    # GMP haircut: how much of the verdict-time GMP showed up at the listing open
+    haircut = _haircut([(r["gmp_vt_pct"], r["listing_gain"]) for r in rows], nmin)
+    if haircut and "base" not in haircut:
+        haircut = None
+    haircut_last = _haircut([(r.get("gmp_pct"), r["listing_gain"]) for r in rows], nmin)
+
+    # Look-ahead check: does the tracker's "last GMP" (dated listing day) differ from the evening before?
+    both = [r for r in rows if r.get("gmp_listing_day") is not None and r.get("gmp_eve") is not None]
+    moved = [r for r in both if r["gmp_listing_day"] != r["gmp_eve"]]
+    lookahead = {"n": len(both), "changed": len(moved),
+                 "tracker_is_listing_day_value": sum(1 for r in rows if r.get("gmp_listing_day") is not None
+                                                     and r.get("last_gmp") == r["gmp_listing_day"]),
+                 "with_listing_day_value": sum(1 for r in rows if r.get("gmp_listing_day") is not None),
+                 "avg_abs_move_pct": round(mean(abs(r["gmp_listing_day"] - r["gmp_eve"]) / r["issue_price"] * 100
+                                                for r in moved), 2) if moved else 0.0,
+                 "examples": [f"{r['name']} ₹{r['gmp_eve']:g}→₹{r['gmp_listing_day']:g}" for r in moved[:5]]}
 
     corr = {}
-    for sig in ("qib", "nii", "retail", "total", "gmp_pct"):
+    for sig in ("qib", "nii", "retail", "total", "gmp_vt_pct", "gmp_pct"):
         pairs = [(r[sig], r["listing_gain"]) for r in rows if r.get(sig) is not None]
         corr[sig] = {"rho": spearman([a for a, _ in pairs], [b for _, b in pairs]), "n": len(pairs)}
 
     # Proposed listing weights: default weight scaled by how strongly the signal tracked listing return.
-    sig_rule = {"qib": "R20", "nii": "R21", "retail": "R22", "total": "R23", "gmp_pct": "R24"}
+    # GMP uses the verdict-time value (the last GMP may contain listing-morning information).
+    sig_rule = {"qib": "R20", "nii": "R21", "retail": "R22", "total": "R23", "gmp_vt_pct": "R24"}
     cur = dict(cfg["weights"]["listing"])
-    rhos = {sig_rule[s]: abs(v["rho"]) for s, v in corr.items() if v["rho"] is not None and v["n"] >= nmin}
+    rhos = {sig_rule[s]: abs(v["rho"]) for s, v in corr.items() if s in sig_rule and v["rho"] is not None and v["n"] >= nmin}
     proposed = dict(cur)
     if rhos:
         avg = mean(rhos.values()) or 1
@@ -160,6 +251,14 @@ def calibrate(rows: list[dict], cfg: dict, today: date) -> dict:
             proposed[rid] = round(min(4.0, max(0.25, cur[rid] * rho / avg)), 2)
         if "R24" in rhos:
             proposed["R26"] = round(min(4.0, max(0.25, cur["R26"] * rhos["R24"] / avg)), 2)
+
+    by_year = {}
+    for y in sorted({r["listing_date"][:4] for r in rows}):
+        yr = [r for r in rows if r["listing_date"][:4] == y]
+        h = _haircut([(r["gmp_vt_pct"], r["listing_gain"]) for r in yr], nmin)
+        by_year[y] = {**_stats([r["listing_gain"] for r in yr]),
+                      "with_qib": sum(r.get("qib") is not None for r in yr),
+                      "with_vt_gmp": sum(r["gmp_vt_pct"] is not None for r in yr), "haircut": h}
 
     # BRLM track record (data, used by rule R18)
     brlm: dict = {}
@@ -173,10 +272,14 @@ def calibrate(rows: list[dict], cfg: dict, today: date) -> dict:
     all_gains = [r["listing_gain"] for r in rows]
     cal = {"date": today.isoformat(), "n": len(rows), "overall": _stats(all_gains) if all_gains else {},
            "buckets": {k: {kk: vv for kk, vv in v.items() if vv["used"]} for k, v in buckets.items()},
-           "all_buckets": buckets, "haircut": haircut, "correlations": corr,
+           "all_buckets": buckets, "haircut": haircut, "haircut_last_gmp": haircut_last, "correlations": corr,
+           "by_year": by_year, "lookahead": lookahead,
+           "gmp_basis": {"logged": sum(r["gmp_vt_src"] == "logged" for r in rows),
+                         "history": sum(r["gmp_vt_src"] == "history" for r in rows),
+                         "eve": sum(r["gmp_vt_src"] == "eve" for r in rows),
+                         "none": sum(r["gmp_vt_src"] is None for r in rows)},
            "weights": {"listing": proposed}, "current_weights": {"listing": cur},
-           "not_measured": ["issue P/E vs peers (no free history of peer P/E at IPO time)",
-                            "GMP trend (no daily GMP history for past IPOs)", "market mood at IPO time"]}
+           "not_measured": ["issue P/E vs peers (no free history of peer P/E at IPO time)", "market mood at IPO time"]}
     data_path("calibration", "proposed_calibration.json").write_text(json.dumps(cal, indent=1), encoding="utf-8")
     report = render_report(cal, cfg)
     data_path("calibration", f"report_{today.isoformat()}.md").write_text(report, encoding="utf-8")
@@ -191,26 +294,62 @@ def render_report(cal: dict, cfg: dict) -> str:
     if o:
         L.append(f"Overall: {o['hit_rate']}% listed above issue, avg listing gain {o['avg_gain']}%, "
                  f"median {o['median_gain']}%, worst {o['worst']}%")
-    for kind, title in (("qib", "By final-day QIB subscription (x)"), ("gmp", "By last GMP before listing (% of issue)"),
-                        ("joint", "By QIB × GMP")):
+    gb = cal.get("gmp_basis")
+    if gb:
+        L.append(f"GMP used (no listing-morning information): {gb['logged']} from our own 2:30 PM verdict log, "
+                 f"{gb['history']} at bidding close from the dated GMP history, {gb.get('eve', 0)} from the evening "
+                 f"before listing, {gb['none']} without GMP.")
+        if gb.get("eve"):
+            L.append("Free GMP history shows only the last 3 days of each IPO (the full history is a paid product), "
+                     "so most past IPOs use the evening-before-listing GMP. That is 2–3 days later than the 2:30 PM "
+                     "verdict, so the haircut below is likely somewhat too small for verdict-time GMP. Our own log "
+                     "replaces it as live verdicts accumulate.")
+    L += ["", "## By year", "", "| year | n | n with QIB | n with GMP | above issue | avg gain | median | worst | haircut (n) |",
+          "|---|---|---|---|---|---|---|---|---|"]
+    for y, s in (cal.get("by_year") or {}).items():
+        h = s.get("haircut") or {}
+        hc = f"{h['base'] * 100:.0f}% ({h['n']})" if "base" in h else f"too few ({h.get('n', 0)})"
+        L.append(f"| {y} | {s['n']} | {s['with_qib']} | {s['with_vt_gmp']} | {s['hit_rate']}% | {s['avg_gain']}% | "
+                 f"{s['median_gain']}% | {s['worst']}% | {hc} |")
+    for kind, title in (("qib", "By final-day QIB subscription (x)"), ("gmp", "By verdict-time GMP, else the evening before listing (% of issue)"),
+                        ("joint", "By QIB × GMP (all combinations, including empty ones)")):
         L += ["", f"## {title}", "", "| bucket | n | above issue | avg gain | median | worst | used |", "|---|---|---|---|---|---|---|"]
-        for k, s in sorted(cal["all_buckets"][kind].items(), key=lambda kv: kv[0]):
+        for k, s in cal["all_buckets"][kind].items():
+            if not s["n"]:
+                L.append(f"| {k} | 0 | – | – | – | – | no (n<{nmin}) |")
+                continue
             L.append(f"| {k} | {s['n']} | {s['hit_rate']}% | {s['avg_gain']}% | {s['median_gain']}% | {s['worst']}% | "
                      f"{'yes' if s['used'] else f'no (n<{nmin})'} |")
-    h = cal.get("haircut")
-    L += ["", "## GMP haircut (listing gain ÷ last GMP, IPOs with GMP ≥ 5%)", ""]
+    h, hl = cal.get("haircut"), cal.get("haircut_last_gmp") or {}
+    L += ["", "## GMP haircut (listing gain ÷ GMP used above, IPOs with GMP ≥ 5%)", ""]
     if h:
         L.append(f"n={h['n']}: base haircut {h['base'] * 100:.0f}% (median), range {h['high'] * 100:.0f}% (75th pct) "
                  f"to {h['low'] * 100:.0f}% (25th pct). Default in use until approved: {cfg['prediction']['default_haircut'] * 100:.0f}%.")
     else:
         L.append(f"Not enough IPOs (need {nmin}); default haircut stays.")
+    if "base" in hl:
+        L.append(f"For comparison, measured on the tracker's last GMP: {hl['base'] * 100:.0f}% (n={hl['n']}) — "
+                 "not used, see the look-ahead check below.")
+    la = cal.get("lookahead")
+    if la:
+        L += ["", "## Look-ahead check: was the historical 'last GMP' updated on listing morning?", "",
+              f"- The tracker's last GMP equals the value dated **listing day** for {la['tracker_is_listing_day_value']} "
+              f"of {la['with_listing_day_value']} IPOs that have a listing-day entry.",
+              f"- In {la['changed']} of {la['n']} IPOs ({(100 * la['changed'] / la['n']) if la['n'] else 0:.0f}%) the "
+              f"listing-day GMP differs from the evening before (average move {la['avg_abs_move_pct']}% of issue price)"
+              + (f", e.g. {', '.join(la['examples'])}." if la["examples"] else "."),
+              "- The listing-day entry has no time, so it may include the pre-open price (9:00–9:45 AM). It is treated "
+              "as possible look-ahead: buckets, haircut and weights above never use it."]
     L += ["", "## Signal vs listing return (Spearman rank correlation)", "", "| signal | rho | n |", "|---|---|---|"]
+    names = {"gmp_vt_pct": "gmp, verdict-time/eve (used)", "gmp_pct": "last gmp (look-ahead, not used)"}
     for s, v in cal["correlations"].items():
-        L.append(f"| {s} | {v['rho'] if v['rho'] is not None else 'N/A'} | {v['n']} |")
+        L.append(f"| {names.get(s, s)} | {v['rho'] if v['rho'] is not None else 'N/A'} | {v['n']} |")
     L += ["", "## Listing-score weights", "", "| rule | current | proposed |", "|---|---|---|"]
     for rid, w in cal["current_weights"]["listing"].items():
         L.append(f"| {rid} | {w} | {cal['weights']['listing'].get(rid, w)} |")
-    L += ["", "Not measured: " + "; ".join(cal["not_measured"]) + ".", "",
+    L += ["", "Not measured: " + "; ".join(cal["not_measured"]) + ".",
+          "Close day is taken as 3 weekdays before listing (T+3); exchange holidays are ignored, so a few IPOs use a "
+          "GMP one day early.", "",
           "**Nothing above is applied yet.** Approve with `python -m ipo.ipo_alert --approve-calibration` or `/ipo approve`."]
     return "\n".join(L)
 

@@ -14,7 +14,7 @@ from ipo.config import IST, data_path, load_config
 
 def _rows(n, qib, gmp_pct, gain):
     return [{"name": f"X{i}", "symbol": f"X{i}", "listing_date": "2025-06-01", "issue_price": 100.0, "last_gmp": gmp_pct,
-             "gmp_pct": gmp_pct, "listing_open": 100 + gain, "listing_gain": gain, "qib": qib, "nii": qib / 2,
+             "gmp_pct": gmp_pct, "gmp_close_pct": gmp_pct, "listing_open": 100 + gain, "listing_gain": gain, "qib": qib, "nii": qib / 2,
              "retail": 5.0, "total": qib / 2, "brlms": ["Kotak Mahindra Capital Company Limited"]} for i in range(n)]
 
 
@@ -249,10 +249,10 @@ def test_backtest_checkpoint_resumes_after_crash(monkeypatch):
 
 
 @pytest.mark.parametrize("now,urgent,max_budget", [
-    (_at(2026, 12, 14, 14, 30), True, 420),          # 2:30 PM verdict: the 7-min run limit is the tighter one
+    (_at(2026, 12, 14, 14, 30), True, 300),          # 2:30 PM verdict: the 5-min run limit is the tighter one
     (_at(2026, 12, 14, 14, 36), True, 240 - 90),     # started late: downloads stop at 2:38:30, sent by 2:40
-    (_at(2026, 12, 14, 16, 15), True, 420),          # 4:15 PM last call: out by 4:25
-    (_at(2026, 12, 14, 12, 0), False, 420),
+    (_at(2026, 12, 14, 16, 15), True, 300),          # 4:15 PM last call: out by 4:25
+    (_at(2026, 12, 14, 12, 0), False, 300),
 ])
 def test_time_limit_for_critical_runs(now, urgent, max_budget, monkeypatch):
     monkeypatch.setattr(ipo_alert, "_mono", lambda: 1000.0)
@@ -300,3 +300,45 @@ def test_night_job_parses_new_rhps_and_builds_calibration(monkeypatch):
     monkeypatch.setattr(ipo_alert, "send", lambda *a: pytest.fail("night job sends nothing"))
     ipo_alert.night(cfg(), _at(2026, 12, 12, 1, 30))
     assert done == [("rhp", True), ("calibrate", date(2026, 12, 12))]
+
+
+
+def test_close_day_and_gmp_timing():
+    assert backtest.close_day(date(2026, 12, 17)) == date(2026, 12, 14)     # Thu listing -> Mon close
+    assert backtest.close_day(date(2026, 12, 15)) == date(2026, 12, 10)     # Tue listing -> Thu close
+    trend = [["2026-12-17", 18.5], ["2026-12-16", 13.5], ["2026-12-15", 12.0], ["2026-12-14", 10.0], ["2026-12-12", 9.0]]
+    t = backtest.gmp_timing(trend, "2026-12-17", 100.0)
+    assert (t["gmp_close"], t["gmp_eve"], t["gmp_listing_day"]) == (10.0, 13.5, 18.5)   # no listing-day value used
+    assert t["gmp_close_pct"] == 10.0
+
+
+def test_calibration_uses_verdict_time_gmp_and_reports_lookahead_and_years():
+    rows = _rows(25, 80, 30, 20.0)
+    for i, r in enumerate(rows):
+        r.update(last_gmp=30.0, gmp_eve=30.0, gmp_listing_day=30.0 if i % 5 else 36.0,
+                 listing_date=f"{2024 + i % 3}-06-01")
+    rows[0].update(gmp_close_pct=None)                       # no history for this one ...
+    st.log_verdict_gmp({"name": "X0", "symbol": "X0", "pct": 40.0})   # ... but our own 2:30 PM log has it
+    cal = backtest.calibrate(rows, cfg(), date(2026, 12, 14))
+    assert cal["gmp_basis"] == {"logged": 1, "history": 24, "eve": 0, "none": 0}
+    rows[1].update(gmp_close_pct=None, gmp_eve_pct=31.0)
+    assert backtest._vt_gmp(rows[1], {}) == (31.0, "eve")
+    assert cal["lookahead"]["changed"] == 5 and cal["lookahead"]["n"] == 25
+    assert set(cal["by_year"]) == {"2024", "2025", "2026"} and sum(v["n"] for v in cal["by_year"].values()) == 25
+    assert cal["all_buckets"]["qib"]["0–2"] == {"n": 0, "used": False}      # empty buckets are listed too
+    rep = backtest.render_report(cal, cfg())
+    assert "## By year" in rep and "Look-ahead check" in rep and "| 0–2 | 0 |" in rep
+
+
+def test_final_verdict_logs_gmp_used(monkeypatch, no_holidays):
+    ipo = healthy()
+    monkeypatch.setattr(ipo_alert, "Fetcher", lambda *a, **k: _F())
+    monkeypatch.setattr(collect, "market_context", lambda *a: dict(GOOD_CTX, tracker_rows=[]))
+    monkeypatch.setattr(collect, "discover", lambda *a: [healthy()])
+    monkeypatch.setattr(collect, "enrich", lambda i, *a, **k: ipo)
+    monkeypatch.setattr(ipo_alert, "_indexes", lambda *a: ({}, {}, {}))
+    monkeypatch.setattr(ipo_alert, "send", lambda *a: True)
+    ipo_alert.run(cfg(), _at(2026, 12, 14, 14, 31), dry_run=False)
+    log = st.verdict_gmp_log()
+    rec = log["good industries"]
+    assert rec["gmp"] == 68 and rec["method"] == "lower of 2" and rec["subscription"]["qib"] == 120
