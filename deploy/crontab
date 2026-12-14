@@ -5,7 +5,7 @@ SHELL=/bin/bash
 # Auto-deploy: pull new code from GitHub every 5 min (tests must pass, else rollback)
 */5 * * * * cp "$HOME/app/deploy/update.sh" /tmp/update.sh && bash /tmp/update.sh
 
-# Gold: messages only for a buy situation (buy/deadline instruction, buy zone entered/stronger/7-day reminder/ended).
+# Gold: messages ONLY for a buy instruction (dip buy, or the 15th/28th deadline buy) and errors.
 # IBJA AM rate is published ~12 noon (Mon-Fri). Check 12:05 PM, retry every 30 min till 3:05 PM
 # (before the 3:30 PM ETF cut-off). Official IBJA rates only; if none by 3:05 PM, a "no rate today" notice.
 # (Runs once per day; later runs the same day send nothing.)
@@ -19,20 +19,17 @@ SHELL=/bin/bash
 # all day, logged to ~/data/market_watch.jsonl. No Telegram messages. Report: GE/market_watch.py --report
 */15 * * * * "$HOME/app/deploy/run.sh" watch
 
-# IPO analysis: every 15 min, 8:45 AM-11:45 PM Mon-Fri. The job checks the NSE holiday calendar and only sends
-# alerts that are due (new IPO 6 PM, bidding update 4 PM, final verdict 2:30 PM, last call 4:15 PM, allotment 6 PM,
-# listing pre-open 9 AM, listing result 6:30 PM, weekly summary, monthly calibration proposal). Times: ipo/ipo_config.yaml
+# IPO analysis: every 15 min, 8:45 AM-11:45 PM Mon-Fri (NSE trading days). Telegram ONLY for a STRONG APPLY on the
+# final bidding day (2:30 PM, or 4:15 PM if it only becomes strong then) and "IPO job failed". The rest (analysis,
+# predictions, accuracy, /ipo commands) runs silently. Times: ipo/ipo_config.yaml
 45 8 * * 1-5 "$HOME/app/deploy/run.sh" ipo
 */15 9-23 * * 1-5 "$HOME/app/deploy/run.sh" ipo
 # IPO night job (no messages): parse each new IPO's RHP PDF once, build the monthly calibration proposal.
 # Daytime runs never parse PDFs. gold/PE/IPO share /tmp/jobs.lock, so they never run at the same time.
 30 1 * * * "$HOME/app/deploy/run.sh" ipo-night
 
-# PE: 9:30 PM Mon-Fri, after NSE publishes the day's closing PE. Messages only on buy-zone changes.
+# PE: 9:30 PM Mon-Fri, after NSE publishes the day's closing PE. Messages ONLY when a buy level is reached.
 30 21 * * 1-5 "$HOME/app/deploy/run.sh" pe
-
-# Sunday 10 AM: "Gold/PE bot running — no buy signal this week" (skipped if a buy alert went out that week)
-0 10 * * 0 "$HOME/app/deploy/run.sh" alive
 
 # Clear logs on the 1st of every month
 0 1 1 * * find "$HOME/data/logs" -name '*.log' -exec truncate -s 0 {} +

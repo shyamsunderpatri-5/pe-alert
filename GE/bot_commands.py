@@ -157,8 +157,7 @@ def quote_pe() -> str:
         deeper = sorted(f for f, _ in pe_pool.LADDER if f > r.exact_discount() + 1e-9)
         if deeper:
             lines.append(f"Next alert: PE ≤ {pe_pool.max_pe_at_or_below(r.exact_baseline(), deeper[0])} "
-                         f"({deeper[0]:g}% below median → invest {pe_pool.invest_percent(deeper[0])}%), or a "
-                         "reminder 14 days after the last alert while in the zone.")
+                         f"({deeper[0]:g}% below median → invest {pe_pool.invest_percent(deeper[0])}%).")
     if last.get("last_alert_pe"):
         lines.append(f"Last buy alert: PE {last['last_alert_pe']} on {last.get('last_alert_date')}.")
     lines.append("ℹ️ NSE publishes PE after market close; during the day this is the last close.")

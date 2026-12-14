@@ -8,11 +8,9 @@ trigger:
   margin_pct: 7.0         # 7.0% margin of safety: alerts fire only when PE is at least 7% below median
 
 alerts:
-  # Messages only for a buy situation (src/zones.py): PE enters the buy zone (7%+ below median), reaches a deeper
-  # ladder step (9/11/13/15% -> new invest %), a new month while still in the zone on a different step than the last
-  # message (different invest %), reminder_days after the last message while still in the zone, and one short
-  # "buy zone ended" note. No daily status. "PE job failed" alerts are always sent.
-  reminder_days: 14
+  # A message ONLY when PE reaches a buy level (src/zones.py): 7 / 9 / 11 / 13 / 15% below median, with the invest %.
+  # No zone-ended, reminder, new-month or status messages. "PE job failed" alerts are always sent.
+  only_buy_levels: true
 
 notify:
   channels: [telegram]           # telegram | whatsapp | email (email removed 2026-12-14: Telegram is enough)

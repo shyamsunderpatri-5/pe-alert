@@ -121,19 +121,12 @@ def gold_message(day: date, p24: float, p22: float, prev: tuple[date, float] | N
     return "\n".join(lines)
 
 
-def gold_zone_headline(kind: str, zone: str | None = None) -> str:
-    return {"enter": "🟢🟢 Gold entered the STRONG buy zone" if zone == "strong" else "🟢 Gold entered the buy zone",
-            "stronger": "🟢🟢 Gold moved to the strong buy zone",
-            "reminder": "⏰ Gold still in the buy zone",
-            "exit": "⚪ Gold buy zone ended"}[kind]
+def gold_buy_headline(deadline: bool) -> str:
+    return "⏰ Gold: planned deadline buy day" if deadline else "🟢 Gold: buy day (22K 3%+ below its 30-day average)"
 
 
-def pe_zone_headline(kind: str, pct: int | None = None) -> str:
-    return {"enter": "🟢 NIFTY 500 PE entered the buy zone",
-            "stronger": "🟢🟢 NIFTY 500 PE moved to a deeper buy level",
-            "new_month": "🗓 NIFTY 500 PE still in the buy zone (new month)",
-            "reminder": "⏰ NIFTY 500 PE still in the buy zone",
-            "exit": "⚪ NIFTY 500 PE buy zone ended"}.get(kind, "📊 NIFTY 500 PE")
+def pe_buy_headline(step: float, pct: int) -> str:
+    return f"🟢 NIFTY 500 PE reached a buy level: {step:g}% below its 5-year median"
 
 
 def gold_no_rate_message(day: date, holiday: bool) -> str:
@@ -156,8 +149,6 @@ def pe_message(r, buy_zone_pe: float, margin_pct: float) -> str:
     return "\n".join(lines)
 
 
-WELCOME = ("👋 This channel gets market buy-zone updates only (no daily posts):\n"
-           "• Gold: when the official IBJA 22K rate enters the buy zone (3%+ below its 30-day average) or the strong "
-           "zone (5%+), a reminder every 7 days while it stays there, and when it leaves\n"
-           "• NIFTY 500 PE: when PE enters the buy zone (7%+ below its 5-year median), each deeper step "
-           "(9/11/13/15%), a reminder every 14 days while it stays there, and when it leaves\n\n" + FOOTER)
+WELCOME = ("👋 This channel gets buy signals only (no daily posts):\n"
+           "• Gold: on buy days (official IBJA 22K rate 3%+ below its 30-day average, or a planned deadline buy)\n"
+           "• NIFTY 500 PE: when PE reaches a buy level (7 / 9 / 11 / 13 / 15% below its 5-year median)\n\n" + FOOTER)

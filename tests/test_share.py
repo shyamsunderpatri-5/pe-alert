@@ -101,14 +101,13 @@ class TestGoldRunPosts:
         share.connect(-1001, "Market updates")
         pdf = ga.parse_ibja_pdf_text((Path(__file__).parent / "fixtures_ibja_30days.txt").read_text(encoding="utf-8"))
         rates = {"am": pdf["am"], "pm": pdf["pm"], "holidays": pdf["holidays"]}
-        st = {"month": "2026-12", "buys": [{"date": "2026-12-01", "price": 11474.8, "reason": "x"}],
-              "alerts_sent": ["start_of_month"], "month_high": 11358.9, "month_low": 11358.9,
+        st = {"month": "2026-12", "buys": [], "alerts_sent": [], "month_high": 11358.9, "month_low": 11358.9,
               "last_price": 11358.0, "last_check_date": "2026-12-02"}
         saved = self._run(monkeypatch, rates, st)
-        assert ga.run_daily_check(current_date=date(2026, 12, 3))
-        assert len(posted) == 1 and "22K ₹11,543.90/g" in posted[0]
+        assert ga.run_daily_check(current_date=date(2026, 12, 3))     # Buy 1 dip day: owner + shared
+        assert len(posted) == 1 and posted[0].startswith("🟢 Gold: buy day") and "22K ₹11,543.90/g" in posted[0]
         _no_personal(posted[0])
-        assert any("Buy 2" in o for o in owner)                       # owner still gets the full alert
+        assert any("GOLD BUY 1" in o for o in owner)                  # owner gets the full buy instruction
         monkeypatch.setattr(ga, "load_state", lambda: dict(saved))
         ga.run_daily_check(current_date=date(2026, 12, 3))
         assert len(posted) == 1                                        # not twice on the same day

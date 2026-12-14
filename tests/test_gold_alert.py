@@ -107,9 +107,7 @@ class TestBuy2:
         # falling market: 30-day avg lags high, 11,700 is 3%+ below it but above Buy 1 11,475 -> wait
         st = one_buy(price=11475.0, d="2026-12-01", last_check_date="2026-12-15", last_price=11650.0)
         _, msgs = run(11700.0, date(2026, 12, 16), st, avg_30d=12100.0)
-        # in the buy zone (3.3% below avg) but above Buy 1: zone message with the Buy 2 level, no buy
-        assert not buys_in(msgs, 2) and len(msgs) == 1 and msgs[0].startswith("🟢 GOLD BUY ZONE")
-        assert "Buy 2 of 2 (₹11,000) triggers at 22K ≤ ₹11,475/g" in msgs[0]
+        assert msgs == []           # 3.3% below avg but above Buy 1: no buy, so no message at all
 
     def test_one_pct_below_buy1_triggers(self):
         st, msgs = run(12672.0, date(2026, 12, 16), one_buy(last_check_date="2026-12-15", last_price=12700.0))
@@ -267,58 +265,20 @@ class TestTimezone:
 
 
 
-class TestBuyZones:
-    """Messages only when gold enters a zone, moves to a stronger one, every 7 days in it, and once on leaving."""
+class TestOnlyBuyInstructions:
+    """The ONLY gold messages are buy instructions (dip or deadline) and the missed-buy warning."""
 
-    AVG = 12000.0
+    def test_dip_without_a_pending_buy_sends_nothing(self):
+        st = one_buy(price=11000.0, d="2026-12-01")
+        for day_, price in ((7, 11620.0), (9, 11400.0), (16, 11610.0), (17, 11900.0)):
+            st, m = run(price, date(2026, 12, day_), st, avg_30d=12000.0)
+            assert m == []
 
-    def day(self, price, d, st):
-        return run(price, d, st, avg_30d=self.AVG)
+    def test_buy_day_records_event_for_shared_channel(self):
+        st, m = run(11600.0, date(2026, 12, 4), base_state(), avg_30d=12000.0)
+        assert len(m) == 1 and buys_in(m, 1)
+        assert st["buy_event"] == {"date": "2026-12-04", "n": 1, "deadline": False}
 
-    def test_enter_stay_quiet_stronger_remind_exit(self):
-        st = one_buy(price=11000.0, d="2026-12-01")              # Buy 1 done low; Buy 2 waits for <= 11,000
-        st, m = self.day(11620.0, date(2026, 12, 7), st)         # 3.2% below avg: enters buy zone
-        assert len(m) == 1 and m[0].startswith("🟢 GOLD BUY ZONE") and st["zone"] == "buy"
-        st, m = self.day(11600.0, date(2026, 12, 8), st)         # still in zone: quiet
-        assert m == []
-        st, m = self.day(11400.0, date(2026, 12, 9), st)         # 5.0% below: stronger zone
-        assert len(m) == 1 and m[0].startswith("🟢🟢 GOLD MOVED TO THE STRONG BUY ZONE")
-        assert "Buy 2 of 2 (₹11,000) triggers at 22K ≤ ₹11,000/g" in m[0]
-        st2, m2 = self.day(11380.0, date(2026, 12, 9), dict(st, buys=[{"date": "2026-12-01", "price": 11500.0,
-                                                                    "reason": "x"}], zone_date=None, zone="buy",
-                                                             zone_alert_level="buy", last_check_date="2026-12-08"))
-        assert len(m2) == 1 and buys_in(m2, 2)                   # a buy instruction replaces the zone message
-        st, m = self.day(11610.0, date(2026, 12, 10), st)        # back to buy level: no message
-        assert m == [] and st["zone"] == "buy"
-        st, m = self.day(11610.0, date(2026, 12, 16), st)        # 7 days after the last zone message: reminder
-        assert len(m) == 1 and m[0].startswith("⏰ Reminder: gold still in the buy zone (since 07/12)")
-        st, m = self.day(11900.0, date(2026, 12, 17), st)        # leaves: one short message, no price block
-        assert m == ["⚪ Gold buy zone ended — 22K ₹11,900/g is only 0.8% below its 30-day average ₹12,000/g "
-                     "(zone starts 3% below)."]
-        st, m = self.day(11950.0, date(2026, 12, 18), st)
-        assert m == [] and st.get("zone") is None
-
-    def test_entering_with_buy1_pending_sends_only_the_buy(self):
-        st, m = self.day(11600.0, date(2026, 12, 4), base_state())
-        assert len(m) == 1 and buys_in(m, 1) and st["zone"] == "buy" and st["last_buy_alert_date"] == "2026-12-04"
-        assert st["zone_event"] == {"date": "2026-12-04", "kind": "enter", "zone": "buy"}
-
-    def test_same_day_rerun_no_repeat(self):
-        st = one_buy(price=11500.0, d="2026-12-01")
-        st, m = self.day(11620.0, date(2026, 12, 7), st)
-        st2, m2 = self.day(11620.0, date(2026, 12, 7), st)
-        assert len(m) == 1 and m2 == []
-
-    def test_zone_survives_month_rollover(self):
-        st = one_buy(price=11500.0, d="2026-11-02", month="2026-11")
-        st["buys"].append({"date": "2026-11-20", "price": 11300.0, "reason": "below Buy 1"})
-        st.update(zone="buy", zone_date="2026-11-30", zone_since="2026-11-27", zone_alert_date="2026-11-27",
-                  zone_alert_level="buy")
-        st, m = self.day(11600.0, date(2026, 12, 1), st)         # new month, still in zone: Buy 1 fires
-        assert buys_in(m, 1) and st["zone_since"] == "2026-11-27"
-
-    def test_deadline_due(self):
-        assert ga.deadline_due({"month": "2026-12", "buys": []}, date(2026, 12, 15))
-        assert not ga.deadline_due({"month": "2026-12", "buys": []}, date(2026, 12, 14))
-        assert ga.deadline_due({"month": "2026-12", "buys": [{"price": 1}]}, date(2026, 12, 28))
-        assert not ga.deadline_due({"month": "2026-12", "buys": [{"price": 1}, {"price": 1}]}, date(2026, 12, 28))
+    def test_deadline_buy_still_sent(self):
+        st, m = run(13000.0, date(2026, 12, 15), base_state(), avg_30d=12000.0)
+        assert len(m) == 1 and buys_in(m, 1) and st["buy_event"]["deadline"] is True

@@ -151,7 +151,8 @@ def store_prediction(a: dict) -> None:
 
 
 def check_results(f: Fetcher, cfg: dict, ctx: dict, now: datetime, dry_run: bool) -> None:
-    """Listing-day result vs prediction, from the investorgain tracker (retried until the close price is in)."""
+    """Listing-day result vs prediction, from the investorgain tracker (retried until the close price is in).
+    Recorded for /ipo accuracy; no message."""
     s = cfg["schedule"]
     if now.time() < _t(s["listing_result"]):
         return
@@ -170,12 +171,39 @@ def check_results(f: Fetcher, cfg: dict, ctx: dict, now: datetime, dry_run: bool
             continue  # close not published yet: try the next run
         actual = {"date": ld.isoformat(), "open": hit["listing_open"], "close": hit.get("listing_close")}
         if not dry_run:
-            st.record_actual(key, actual)
-        emit(f"listing_result:{key}", messages.listing_result(p["name"], p["issue_price"], actual, p,
-                                                              asof=now.strftime("%d %b %H:%M IST")), dry_run)
+            st.record_actual(key, actual)   # accuracy only — no message
+        logger.info("listing result recorded for %s: open %s", p["name"], actual["open"])
 
 
 URGENT = ("final_verdict", "last_call")
+SEND_VERDICT = "STRONG APPLY"   # the ONLY IPO message: a STRONG APPLY on the final bidding day
+
+
+def handle_due(ipo: IPO, a: dict, kind: str, d: str, now: datetime, dry_run: bool) -> None:
+    """Telegram only for a STRONG APPLY at the 2:30 PM verdict, or at the 4:15 PM last call if it only became
+    strong then. Everything else (new IPO, updates, closed, allotment, listing day, AVOID...) is recorded silently:
+    predictions and verdict-time GMP are still stored for accuracy and calibration."""
+    strong = a["verdict"] == SEND_VERDICT
+    if kind == "final_verdict":
+        if not dry_run:
+            store_prediction(a)
+            log_verdict_gmp(a)
+        if strong:
+            emit(f"{ipo.key}:strong_apply", messages.final_verdict(
+                a, f"FINAL DAY — subscription as of {a.get('sub_note') or now.strftime('%H:%M')}"), dry_run)
+    elif kind == "last_call":
+        if not dry_run:
+            store_prediction(a)  # latest numbers replace the 2:30 PM prediction
+        if strong:  # emit() never repeats: sent here only if it was not STRONG at 2:30 PM
+            emit(f"{ipo.key}:strong_apply", messages.final_verdict(
+                a, f"Became STRONG APPLY at the last call — bidding closes 5 PM (subscription as of "
+                   f"{a.get('sub_note') or now.strftime('%H:%M')})"), dry_run)
+    elif kind == "listing_preopen" and not dry_run:
+        store_prediction(a)      # freshest GMP before listing (accuracy tracking)
+    if not strong or kind not in URGENT:
+        logger.info("%s %s: %s — no message (only %s on the final day is sent)", ipo.name, d, a["verdict"], SEND_VERDICT)
+    if not dry_run:
+        st.mark_sent(f"{ipo.key}:{d}")   # handled: not evaluated again
 
 
 def urgent_slot(now: datetime, cfg: dict) -> datetime | None:
@@ -234,35 +262,9 @@ def run(cfg: dict, now: datetime, dry_run: bool, force_weekly: bool = False) -> 
         idx = idx or _indexes(f, cfg)
         a = analyse(ipo, f, cfg, ctx, now, idx, with_rhp=False)  # also keeps /ipo list and /ipo <name> fresh
         for d in due:
-            kind = d.split(":")[0]
-            if kind == "new_ipo":
-                text = messages.new_ipo(a)
-            elif kind == "bidding_update":
-                text = messages.bidding_update(a, day_number(ipo, today, f, cfg))
-            elif kind == "final_verdict":
-                text = messages.final_verdict(a, f"FINAL VERDICT — subscription as of {a.get('sub_note') or now.strftime('%H:%M')}")
-                if not dry_run:
-                    store_prediction(a)
-                    log_verdict_gmp(a)
-            elif kind == "last_call":
-                text = messages.last_call(a)
-                if not dry_run:
-                    store_prediction(a)  # latest numbers replace the 2:30 PM prediction
-            elif kind == "closed_summary":
-                text = messages.closed_summary(a)
-            elif kind == "allotment":
-                text = messages.allotment_day(a)
-            elif kind == "listing_preopen":
-                text = messages.listing_preopen(a, cfg["exit_plan"])
-                if not dry_run:
-                    store_prediction(a)  # freshest GMP before listing
-            else:
-                continue
-            emit(f"{ipo.key}:{d}", text, dry_run)
+            handle_due(ipo, a, d.split(":")[0], d, now, dry_run)
     if not urgent:
-        check_results(f, cfg, ctx, now, dry_run)
-        weekly(f, cfg, now, dry_run, force_weekly, ipos)
-        monthly_calibration(f, cfg, now, dry_run)
+        check_results(f, cfg, ctx, now, dry_run)   # records listing results for accuracy (no message)
     if f.failures:
         logger.warning("Fetch failures this run: %s", json.dumps(f.failures)[:2000])
 
@@ -368,6 +370,19 @@ def preview(cfg: dict, now: datetime, name: str | None = None, full: bool = Fals
         print(f"- [{x['source']}] {x['url']}: {x['error']}")
 
 
+def guarded(job, name: str, now: datetime, dry_run: bool) -> None:
+    """Run a job; if it crashes, send ONE "job failed" message per day (so you know the bot broke), then re-raise."""
+    try:
+        job()
+    except Exception as exc:
+        logger.exception("%s failed", name)
+        aid = f"job_failed:{name}:{now.date()}"
+        if dry_run or not st.already_sent(aid):
+            emit(aid, f"🔴 {messages.e(name)} FAILED ({type(exc).__name__}): {messages.e(str(exc)[:300])}\n"
+                      "IPO alerts may be missing until it is fixed. Server log: logs/ipo.log", dry_run)
+        raise
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="IPO analysis alerts")
     ap.add_argument("--dry-run", action="store_true")
@@ -397,7 +412,7 @@ def main(argv=None) -> None:
         cal = backtest.approve()
         print(f"Approved calibration of {cal['date']} (n={cal['n']}). It is used from the next run.")
     elif args.night:
-        night(cfg, now)
+        guarded(lambda: night(cfg, now), "IPO night job", now, False)
     elif args.calibrate:
         cal = calibrate(Fetcher(cfg, DATA_DIR / "cache"), cfg, now.date())
         print(backtest.render_report(cal, cfg))
@@ -407,7 +422,7 @@ def main(argv=None) -> None:
     elif args.preview:
         preview(cfg, now)
     else:
-        run(cfg, now, args.dry_run, force_weekly=args.weekly)
+        guarded(lambda: run(cfg, now, args.dry_run, force_weekly=args.weekly), "IPO job", now, args.dry_run)
 
 
 if __name__ == "__main__":

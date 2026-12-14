@@ -11,9 +11,8 @@ Two buys per month (₹11,000 + ₹11,000):
    or the 30-day-average rule while 22K <= Buy 1; else on the 28th.
 The 30-day average comes from IBJA's daily history, so it carries across months.
 
-Messages are sent only for a buy situation: a buy instruction (dip or deadline), gold entering the buy zone
-(>= 3% below the 30-day average) or the strong-buy zone (>= 5%), a reminder every 7 days while it stays there,
-and one "buy zone ended" note. No daily status, start-of-month or month-end messages.
+Messages are sent ONLY when you need to buy: a buy instruction (dip or the 15th/28th deadline), or a buy from
+last month that never got a rate. Errors ("rate check failed") are also sent. Nothing else.
 """
 
 import argparse
@@ -63,10 +62,6 @@ MONTHLY_AMOUNT = int(os.getenv("MONTHLY_AMOUNT", "22000"))
 # Buy signal: 22K at least BELOW_AVG_PCT % below its average over the last AVG_DAYS calendar days
 # (spans month boundaries — replaced the old month-high dip / one-day-fall rules on 2026-12-01)
 BELOW_AVG_PCT = float(os.getenv("BELOW_AVG_PCT", "3.0"))
-# Buy zones (messages only when gold ENTERS a zone, moves to a stronger one, every ZONE_REMIND_DAYS while in it,
-# and once when it leaves): buy = 22K >= BELOW_AVG_PCT % below the 30-day average, strong = STRONG_BELOW_AVG_PCT %
-STRONG_BELOW_AVG_PCT = float(os.getenv("STRONG_BELOW_AVG_PCT", "5.0"))
-ZONE_REMIND_DAYS = int(os.getenv("ZONE_REMIND_DAYS", "7"))
 AVG_DAYS = int(os.getenv("AVG_DAYS", "30"))
 DEADLINE_DAY = int(os.getenv("DEADLINE_DAY", "28"))
 CHECK_TIME = os.getenv("CHECK_TIME", "12:35")
@@ -634,55 +629,6 @@ def format_month_summary_msg(month_year: str, high: float, low: float, buys: lis
     return " ".join(parts)
 
 
-ZONE_KEYS = ("zone", "zone_date", "zone_since", "zone_alert_date", "zone_alert_level", "zone_event",
-             "last_buy_alert_date")
-
-
-def gold_zone(price: float, avg: float | None, buy_pct: float = BELOW_AVG_PCT,
-              strong_pct: float = STRONG_BELOW_AVG_PCT) -> str | None:
-    """'strong' (>= 5% below the 30-day average), 'buy' (>= 3%) or None. Same comparison as the buy rule."""
-    if not avg:
-        return None
-    if _lte(price, avg * (1 - strong_pct / 100)):
-        return "strong"
-    if _lte(price, avg * (1 - buy_pct / 100)):
-        return "buy"
-    return None
-
-
-def format_zone_msg(ev: str, zone: str, price: float, avg: float, since: str, buys: list[dict], amounts: list[int],
-                    lvl: float | None, why: str, deadline: str) -> str:
-    under = (avg - price) / avg * 100
-    name = "STRONG BUY ZONE" if zone == "strong" else "BUY ZONE"
-    head = {"enter": f"{'🟢🟢' if zone == 'strong' else '🟢'} GOLD {name}",
-            "stronger": "🟢🟢 GOLD MOVED TO THE STRONG BUY ZONE",
-            "reminder": f"⏰ Reminder: gold still in the {name.lower()} (since {since[8:10]}/{since[5:7]})"}[ev]
-    lines = [head, f"22K ₹{round(price):,}/g is {under:.1f}% below its {AVG_DAYS}-day average ₹{round(avg):,}/g "
-                   f"(buy zone ≥{BELOW_AVG_PCT:g}%, strong ≥{STRONG_BELOW_AVG_PCT:g}%)."]
-    if len(buys) < len(amounts):
-        n = len(buys) + 1
-        lines.append(f"Plan: Buy {n} of {len(amounts)} (₹{amounts[n - 1]:,}) triggers at 22K ≤ ₹{round(lvl):,}/g "
-                     f"({why}); otherwise on {deadline}." if lvl else f"Plan: Buy {n} of {len(amounts)} on {deadline}.")
-    else:
-        lines.append("Both planned buys are done this month — any extra buy is your call.")
-    return "\n".join(lines)
-
-
-def format_zone_exit_msg(price: float, avg: float, buy_pct: float) -> str:
-    rel = (avg - price) / avg * 100
-    where = f"only {rel:.1f}% below" if rel >= 0 else f"{-rel:.1f}% above"
-    return (f"⚪ Gold buy zone ended — 22K ₹{round(price):,}/g is {where} its {AVG_DAYS}-day average "
-            f"₹{round(avg):,}/g (zone starts {buy_pct:g}% below).")
-
-
-def deadline_due(st: dict, today: date) -> bool:
-    """True when a planned buy is due today by deadline (no dip): the only days a missing rate is worth a message."""
-    buys = st.get("buys", []) if st.get("month") == today.strftime("%Y-%m") else []
-    d1 = _buy_deadline(today, BUY1_DEADLINE)
-    d2 = max(_buy_deadline(today, BUY2_DEADLINE), d1 + 1)
-    return (len(buys) == 0 and today.day >= d1) or (len(buys) == 1 and today.day >= d2)
-
-
 def process_gold_price(
     today_price: float,
     current_date: date | None = None,
@@ -752,7 +698,7 @@ def process_gold_price(
                 f"(holidays). Invest that ₹{sum(amounts[len(st['buys']):]):,} today as well.")
         # Buys confirmed via Telegram (/bought) before this month's first check carry into the new month
         pending = [b for b in st.get("pending_buys", []) if str(b.get("date", ""))[:7] == current_month_str]
-        keep = {k: st[k] for k in ("am_history", "no_rate_notified", *ZONE_KEYS) if k in st}
+        keep = {k: st[k] for k in ("am_history", "no_rate_notified") if k in st}
         st = {**keep, "month": current_month_str, "month_high": today_price, "month_low": today_price,
               "start_price": today_price, "buys": pending[:len(amounts)], "alerts_sent": [],
               "price_sum": 0.0, "price_count": 0}
@@ -814,39 +760,8 @@ def process_gold_price(
                                     f"today is the Buy 2 deadline.", True)
     st["buys"] = buys
 
-    # --- 4. Buy zones: message only on entering, a stronger zone, a 7-day reminder, and leaving ----------
-    if fired:
-        st["last_buy_alert_date"] = today_str
-    if avg is not None and st.get("zone_date") != today_str:   # once per IBJA day (same-day re-runs: no repeat)
-        z = gold_zone(today_price, avg, below_avg_pct)
-        old = st.get("zone")
-        alerted = st.get("zone_alert_level")
-        last_alert = st.get("zone_alert_date")
-        ev = None
-        if z and not old:
-            ev = "enter"
-        elif z == "strong" and alerted != "strong":
-            ev = "stronger"
-        elif z and last_alert and (now - date.fromisoformat(last_alert)).days >= ZONE_REMIND_DAYS:
-            ev = "reminder"
-        elif not z and old:
-            ev = "exit"
-        st["zone"], st["zone_date"] = z, today_str
-        if z and not old:
-            st["zone_since"] = today_str
-        if ev == "exit":
-            for k in ("zone_since", "zone_alert_date", "zone_alert_level"):
-                st.pop(k, None)
-            messages.append(format_zone_exit_msg(today_price, avg, below_avg_pct))
-        elif ev:
-            st["zone_alert_date"], st["zone_alert_level"] = today_str, z
-            st["last_buy_alert_date"] = today_str
-            if not fired:   # a buy instruction sent today already says it is below the average
-                lvl, why = next_buy_trigger(buys, avg, below_avg_pct, below_pct)
-                messages.append(format_zone_msg(ev, z, today_price, avg, st.get("zone_since", today_str), buys,
-                                                amounts, lvl, why, _fmt_day(now, d1 if not buys else d2)))
-        if ev:
-            st["zone_event"] = {"date": today_str, "kind": ev, "zone": z}
+    if fired:   # market-only copy for the shared channel: same rule (a buy day), no personal amounts
+        st["buy_event"] = {"date": today_str, "n": fired[-1], "deadline": buys[-1]["reason"] == "deadline"}
 
     st["yesterday_price"] = yesterday_price
     st["last_price"] = today_price
@@ -855,7 +770,7 @@ def process_gold_price(
 
     block_amounts = shop_accounts if shop_accounts is not None else amounts[:1]
     block = format_price_block(today_price, price_24k, rate_date, block_amounts, rate_source, market)
-    messages = [m if m.startswith(("⚪ Gold buy zone ended", "⚠️")) else f"{m}\n\n{block}" for m in messages]
+    messages = [m if m.startswith("⚠️") else f"{m}\n\n{block}" for m in messages]
     return st, messages
 
 
@@ -910,17 +825,9 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
         am_hist = merge_am_history(st, rates, today)
         found = ibja_today(rates, today)
         if found is None:
-            due = deadline_due(st, today)   # only a deadline day makes a missing rate worth a message
-            if today in rates.get("holidays", ()):
-                if due:
-                    _notify_no_rate(st, today, "IBJA market holiday")
-                else:
-                    logger.info("IBJA market holiday %s — no deadline buy due, no message.", today)
-            elif last_run:
-                if due:
-                    _notify_no_rate(st, today, "IBJA has not published today's AM rate")
-                else:
-                    logger.info("No IBJA AM rate for %s — no deadline buy due, no message.", today)
+            if today in rates.get("holidays", ()) or last_run:
+                logger.info("No IBJA AM rate for %s (%s) — no message; a deadline buy moves to the next rate day.",
+                            today, "holiday" if today in rates.get("holidays", ()) else "not published")
             else:
                 logger.info("IBJA AM rate for %s not published yet — will retry.", today)
             return True
@@ -966,14 +873,13 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
         return False
     save_state(updated_state)
     logger.info("State saved to %s", _STATE_FILE)
-    zev = updated_state.get("zone_event") or {}
-    if rate_date is not None and zev.get("date") == rate_date.isoformat():
-        # Market-only copy for the shared channel (no buys, amounts or prices paid), only on buy-zone events
-        # (entered / stronger / reminder / ended). A failed post is retried by the next run.
+    bev = updated_state.get("buy_event") or {}
+    if rate_date is not None and bev.get("date") == rate_date.isoformat():
+        # Market-only copy for the shared channel (no amounts or prices paid), only on buy days.
         n_days = sum(1 for d in am_hist if rate_date - timedelta(days=AVG_DAYS) <= d < rate_date)
-        if share.post_once("gold", rate_date, share.gold_zone_headline(zev["kind"], zev.get("zone")) + "\n"
+        if share.post_once("gold", rate_date, share.gold_buy_headline(bev.get("deadline", False)) + "\n"
                            + share.gold_message(rate_date, p24k, p22k, prev, avg30, AVG_DAYS, n_days, BELOW_AVG_PCT)):
-            logger.info("Gold buy-zone update posted to the shared channel.")
+            logger.info("Gold buy-day update posted to the shared channel.")
     return True
 
 

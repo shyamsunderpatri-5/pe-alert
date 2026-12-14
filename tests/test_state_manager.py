@@ -36,7 +36,7 @@ def test_ladder_step(disc, step):
 def test_enter_stay_quiet_each_deeper_step_then_exit():
     ev, st = walk([(day(0), 5.0), (day(1), 7.2), (day(2), 7.5), (day(3), 9.1), (day(4), 8.0),
                    (day(5), 9.5), (day(6), 11.0), (day(7), 15.3), (day(8), 6.0), (day(9), 5.0)])
-    assert ev == [None, "enter", None, "stronger", None, None, "stronger", "stronger", "exit", None]
+    assert ev == [None, "enter", None, "stronger", None, None, "stronger", "stronger", "exit", None]   # exit: no message
     assert "zone_step" not in st and "zone_alert_step" not in st
 
 
@@ -46,18 +46,9 @@ def test_no_1_5_pct_rule_any_more():
     assert ev == ["enter", None]
 
 
-def test_reminder_after_14_days_in_zone():
-    ev, _ = walk([(day(0), 7.5)] + [(day(i), 7.6) for i in range(1, 16)])
-    assert ev == ["enter"] + [None] * 13 + ["reminder", None]
-
-
-def test_new_month_only_in_zone_and_on_a_different_step():
-    ev, _ = walk([(date(2026, 11, 27), 8.0), (date(2026, 11, 30), 8.0), (date(2026, 12, 1), 8.0)])
-    assert ev == ["enter", None, None]                   # same step (same invest %): no new-month message
-    ev, _ = walk([(date(2026, 11, 20), 9.5), (date(2026, 11, 30), 8.0), (date(2026, 12, 1), 8.0)])
-    assert ev == ["enter", None, "new_month"]            # step 9 told, now step 7 (25% instead of 40%)
-    ev, _ = walk([(date(2026, 11, 27), 8.0), (date(2026, 11, 30), 3.0), (date(2026, 12, 1), 3.0)])
-    assert ev == ["enter", "exit", None]                 # out of the zone: no new-month message
+def test_no_reminders_or_new_month_messages():
+    ev, _ = walk([(date(2026, 11, 20), 9.5)] + [(date(2026, 11, 20) + timedelta(days=i), 8.0) for i in range(1, 30)])
+    assert ev == ["enter"] + [None] * 29
 
 
 def test_same_nse_date_evaluated_once():
@@ -71,10 +62,9 @@ def test_stronger_records_previous_step():
     assert st["zone_alert_prev_step"] == 7.0 and st["zone_alert_step"] == 11.0
 
 
-def test_step_already_alerted_never_repeats_after_new_month_or_reminder():
-    # Sep/Oct 2026 replay: 9% alerted, new month at 8.6% (different step), back to 9.6% -> 9% must NOT alert again
+def test_step_already_alerted_never_repeats_until_pe_leaves():
     ev, st = walk([(date(2026, 9, 24), 7.4), (date(2026, 9, 29), 9.2), (date(2026, 10, 1), 8.6),
-                   (date(2026, 10, 8), 9.6), (date(2026, 10, 15), 7.4), (date(2026, 10, 21), 9.6),
-                   (date(2026, 10, 23), 11.5)])
-    assert ev == ["enter", "stronger", "new_month", None, "reminder", None, "stronger"]   # 15 Oct: 14 days after 1 Oct
-    assert st["zone_alert_step"] == 11.0
+                   (date(2026, 10, 8), 9.6), (date(2026, 10, 23), 11.5), (date(2026, 11, 5), 6.8),
+                   (date(2026, 11, 6), 7.2)])
+    assert ev == ["enter", "stronger", None, None, "stronger", "exit", "enter"]   # leaving is silent (main sends nothing)
+    assert st["zone_alert_step"] == 7.0

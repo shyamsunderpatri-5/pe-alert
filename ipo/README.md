@@ -16,7 +16,7 @@ python -m ipo.ipo_alert --preview             # final-verdict / new-IPO message 
 python -m ipo.ipo_alert --report lalbaba      # full rule-by-rule report
 python -m ipo.ipo_alert --calibrate           # backtest + PROPOSED calibration (never applied)
 python -m ipo.ipo_alert --approve-calibration # apply the latest proposal (or /ipo approve in Telegram)
-python -m ipo.ipo_alert --weekly              # weekly accuracy summary now
+python -m ipo.ipo_alert --weekly              # weekly accuracy summary (printed with --dry-run; not scheduled)
 python -m ipo.ipo_alert --now 2026-12-14T14:35 --dry-run   # pretend time (testing the schedule)
 ```
 
@@ -25,18 +25,16 @@ Data (cache, raw snapshots, GMP history, sent alerts, predictions, calibration) 
 
 ## Alerts (IST, NSE trading days only — NSE holiday calendar)
 
-| When | Alert |
-|---|---|
-| 6 PM, last trading day before the open (or 9 AM+ if found late) | 🆕 New IPO: fundamentals, valuation, quality score |
-| 4 PM each bidding day except the last | 📊 Subscription + GMP update |
-| **2:30 PM final day** | **FINAL VERDICT** — scores, P(list above issue), expected price, 1-lot chance, EV |
-| 4:15 PM final day | ⏰ Last call with the latest QIB/NII numbers (bidding closes 5 PM) |
-| 6 PM allotment day | 🎟 Registrar link |
-| 9 AM listing day | 🔔 Latest GMP, expected open, exit plan |
-| 6:30 PM listing day | 📈 Actual vs prediction (stored for accuracy tracking) |
-| Last trading day of the week, 6:30 PM | 🗓 Weekly accuracy summary |
-| 1st trading day of the month, 7 PM | 🧪 Calibration proposal (needs `/ipo approve`) |
+Telegram gets **only** two kinds of IPO message:
 
+| When | Message |
+|---|---|
+| 2:30 PM, final bidding day | 🟢 STRONG APPLY (full verdict) — only if the verdict is STRONG APPLY |
+| 4:15 PM, final bidding day | 🟢 STRONG APPLY — only if it was not strong at 2:30 PM and became strong by 4:15 PM |
+| any run | 🔴 IPO job FAILED (once a day) |
+
+Everything else runs silently: analysis of every IPO (`/ipo list`, `/ipo <name>`), predictions, verdict-time GMP
+log, listing results and accuracy (`/ipo accuracy`), the monthly calibration proposal (`/ipo approve`).
 Each alert is sent once (`sent.json`). Telegram commands: `/ipo list`, `/ipo <name>`, `/ipo accuracy`,
 `/ipo gmp <name> <value>` (manual GMP, used only when every GMP source fails, shown as "manual"), `/ipo approve`.
 

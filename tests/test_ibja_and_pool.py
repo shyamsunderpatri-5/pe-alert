@@ -136,17 +136,12 @@ class TestPeMessage:
         assert "INVEST 40% of your remaining PE money" in m
         assert "₹10,000 → ₹4,000 · ₹20,000 → ₹8,000 · ₹30,000 → ₹12,000" in m
         assert "Parag Parikh Flexi Cap Fund - Direct Growth" in m and "not SIP" in m
-        assert "Next alert:* if PE reaches 20.47 or lower (11% below median → invest 60%)" in m
+        assert "Next alert:* only if PE reaches 20.47 or lower (11% below median → invest 60%)." in m
 
     def test_custom_header_and_deepest_level(self):
         import main
         m = main._build_message(self._r(19.5, 15.2, "DEEP_VALUE", True), True, header="⏰ *REMINDER*")
-        assert m.startswith("⏰ *REMINDER* (2026-12-04)") and "INVEST 100%" in m and "deepest level (15%+)" in m
-
-    def test_exit_message_is_short(self):
-        import main
-        m = main._exit_message(self._r(21.6, 6.08, "FAIR_VALUE", False), 7.0)
-        assert m.startswith("⚪ *PE buy zone ended* (2026-12-04)") and "PE ≤ 21.39" in m and "\n" not in m
+        assert m.startswith("⏰ *REMINDER* (2026-12-04)") and "INVEST 100%" in m and "none — PE is at the deepest level" in m
 
 
 class TestIbjaPdf:
@@ -226,20 +221,14 @@ class TestNoEstimates:
         rates = {"am": {date(2026, 12, 2): (12399.6, 11358.0)}, "pm": {}, "holidays": set()}
         sent, saved = self._setup(monkeypatch, lambda **k: rates)
         assert ga.run_daily_check(current_date=date(2026, 12, 3), force_last_run=True)
-        assert sent == []                                          # not a deadline day: no message
-        assert ga.run_daily_check(current_date=date(2026, 12, 15), force_last_run=True)   # Buy 1 deadline
-        assert len(sent) == 1 and "No official gold rate today" in sent[0] and "No buy decision" in sent[0]
-        assert saved["no_rate_notified"] == "2026-12-15" and "buys" not in saved
-        sent.clear()
-        monkeypatch.setattr(ga, "load_state", lambda: dict(saved))
-        ga.run_daily_check(current_date=date(2026, 12, 15), force_last_run=True)
-        assert not sent                                            # only once a day
+        assert ga.run_daily_check(current_date=date(2026, 12, 15), force_last_run=True)   # even on a deadline day
+        assert sent == []                                          # no "no rate" messages any more
 
     def test_holiday_notice_right_away(self, monkeypatch):
         rates = {"am": {}, "pm": {}, "holidays": {date(2026, 11, 24)}}
         sent, _ = self._setup(monkeypatch, lambda **k: rates)
         ga.run_daily_check(current_date=date(2026, 11, 24))
-        assert len(sent) == 1 and "IBJA market holiday" in sent[0]
+        assert sent == []
 
     def test_site_down_on_last_run(self, monkeypatch):
         def down(**k):
@@ -260,4 +249,8 @@ class TestNoEstimates:
         assert ga.run_daily_check(current_date=date(2026, 12, 3))
         assert saved["last_price"] == 11543.9
         assert saved["avg_30d"] == ga.avg_22k_30d(pdf["am"], date(2026, 12, 3))
-        assert "IBJA AM, 03 Dec 2026" in sent[0] and "Goodreturns" not in sent[0]
+        assert sent == []          # no buy due (Buy 2 waits below Buy 1): silent
+        st0 = dict(st, buys=[])                                     # same day with Buy 1 pending: buy message
+        sent2, _ = self._setup(monkeypatch, lambda **k: rates, st0)
+        assert ga.run_daily_check(current_date=date(2026, 12, 3))
+        assert "IBJA AM, 03 Dec 2026" in sent2[0] and "Goodreturns" not in sent2[0]

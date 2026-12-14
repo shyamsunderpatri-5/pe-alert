@@ -57,35 +57,22 @@ _CONFIG_PATH = _REPO_ROOT / "config.yaml"
 
 def _zone_header(event: str, st: dict) -> str:
     step, prev = st.get("zone_alert_step"), st.get("zone_alert_prev_step")
-    since = st.get("zone_since", "")
-    return {
-        "enter": "🟢 *PE ENTERED THE BUY ZONE*",
-        "stronger": f"🟢🟢 *PE MOVED TO A DEEPER BUY LEVEL* ({prev:g}% → {step:g}% below median)" if prev
-                    else "🟢🟢 *PE MOVED TO A DEEPER BUY LEVEL*",
-        "new_month": "🗓 *NEW MONTH — PE STILL IN THE BUY ZONE*",
-        "reminder": f"⏰ *REMINDER: PE STILL IN THE BUY ZONE* (since {since})",
-        "forced": "🟢 *PE BUY ALERT (sent with --force)*",
-    }[event]
+    if event == "stronger" and prev:
+        return f"🟢🟢 *PE BUY LEVEL {step:g}% REACHED* (deeper than {prev:g}%)"
+    if event == "forced":
+        return "🟢 *PE BUY ALERT (sent with --force)*"
+    return f"🟢 *PE BUY LEVEL {step:g}% REACHED*"
 
 
 def _next_step_line(r) -> str:
-    """Where the next 'deeper level' alert fires, from the ladder."""
+    """Where the next buy-level alert fires, from the ladder."""
     d = r.exact_discount()
     deeper = sorted(f for f, _ in pe_pool.LADDER if f > d + 1e-9)
     if not deeper:
-        return "• *Next alert:* PE is at the deepest level (15%+); a reminder every 14 days while in the zone."
+        return "• *Next alert:* none — PE is at the deepest level (15%+)."
     f = deeper[0]
     pe_at = pe_pool.max_pe_at_or_below(r.exact_baseline(), f)
-    return (f"• *Next alert:* if PE reaches {pe_at} or lower ({f:g}% below median → invest "
-            f"{pe_pool.invest_percent(f)}%), or a reminder 14 days after this one while still in the zone.")
-
-
-def _exit_message(r, margin_pct: float) -> str:
-    d = r.discount_pct
-    where = f"only {d}% below" if d >= 0 else f"{abs(d)}% above"
-    zone_pe = pe_pool.max_pe_at_or_below(r.exact_baseline(), margin_pct)
-    return (f"⚪ *PE buy zone ended* ({r.as_of}) — {r.index_name} PE {r.current_pe} is {where} its "
-            f"{r.window_years}Y median {r.baseline_pe} (zone: PE ≤ {zone_pe}). No buy; your PE money carries forward.")
+    return f"• *Next alert:* only if PE reaches {pe_at} or lower ({f:g}% below median → invest {pe_pool.invest_percent(f)}%)."
 
 
 def _build_message(r, is_action_alert: bool = True, allocation_note: str | None = None,
@@ -198,11 +185,10 @@ def main() -> None:
         msg_kw = dict(monthly_amount=int(pool_cfg.get("monthly_amount", 10000)),
                       fund_name=pool_cfg.get("fund_name", "Parag Parikh Flexi Cap Fund - Direct Growth"))
 
-        # 3. Buy-zone events only: enter / deeper ladder step / new month / 7-day reminder / exit
+        # 3. A message ONLY when PE reaches a buy level (7/9/11/13/15% below median), with the invest %
         prev = load_state()
-        remind = int(cfg.get("alerts", {}).get("reminder_days", zones.REMIND_DAYS))
-        event, new_state = zones.decide(prev, result.as_of, result.exact_discount(), remind)
-        if cli_args.force and event is None and result.triggered:
+        event, new_state = zones.decide(prev, result.as_of, result.exact_discount())
+        if cli_args.force and event not in zones.BUY_EVENTS and result.triggered:
             event = "forced"
         new_state.update(last_pe=result.current_pe, last_pe_as_of=str(result.as_of),
                          last_baseline_pe=result.baseline_pe)
@@ -210,12 +196,9 @@ def main() -> None:
         if event in (*zones.BUY_EVENTS, "forced"):
             message_to_send = _build_message(result, is_action_alert=True, header=_zone_header(event, new_state),
                                              **msg_kw)
-            new_state["last_buy_alert_date"] = today_ist().isoformat()
             new_state.update(last_alert_pe=result.current_pe, last_alert_date=str(result.as_of),
                              last_alert_tier=result.valuation_tier)
-        elif event == "exit":
-            message_to_send = _exit_message(result, float(cfg["trigger"]["margin_pct"]))
-        logger.info("PE zone event: %s (PE %s, %.2f%% below median)", event, result.current_pe, result.exact_discount())
+        logger.info("PE level event: %s (PE %s, %.2f%% below median)", event, result.current_pe, result.exact_discount())
 
         if message_to_send:
             print("\n" + "=" * 60)
@@ -241,17 +224,17 @@ def main() -> None:
                 # Never fail silently: no channel delivered -> fail the job (state not saved, next run retries)
                 raise RuntimeError("Alert generated but delivery failed on ALL notification channels.")
         else:
-            logger.info("No buy-zone change: PE %s (%.2f%% vs median). No message.", result.current_pe,
+            logger.info("No new buy level: PE %s (%.2f%% vs median). No message.", result.current_pe,
                         result.exact_discount())
         save_state(new_state)
 
         # Market-only copy for the shared channel (PE, median, tier, zone level; no ladder %, fund or ₹):
-        # only on the same buy-zone events. Never affects the owner's alert.
-        if event and event != "forced":
+        # only when a buy level is reached (same rule). Never affects the owner's alert.
+        if event in zones.BUY_EVENTS:
             try:
                 margin = float(cfg["trigger"]["margin_pct"])
                 zone = pe_pool.max_pe_at_or_below(result.exact_baseline(), margin)
-                if share.post_once("pe", result.as_of, share.pe_zone_headline(event) + "\n"
+                if share.post_once("pe", result.as_of, share.pe_buy_headline(new_state["zone_step"], pe_pool.invest_percent(result.exact_discount())) + "\n"
                                    + share.pe_message(result, zone, margin)):
                     logger.info("PE buy-zone update posted to the shared channel.")
             except Exception:

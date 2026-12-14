@@ -7,7 +7,7 @@ A serverless daily automated job that checks the Nifty 500 PE ratio against its 
 1. **GitHub Actions** runs automatically every trading night (**Monday–Friday at 11:30 PM IST / 18:00 UTC**, cron `0 18 * * 1-5`), evaluating that day's market close.
 2. **data_source.py** fetches genuine live PE history directly from `niftyindices.com`.
 3. **evaluator.py** checks freshness (data must be ≤3 trading days old, IST), drops NaN/duplicate/non-positive PE rows, enforces a hard `>= 2021-04-01` consolidated-PE floor, calculates the 5Y median, and computes `discount % = (median − current) / median × 100`.
-4. **Alerting (buy situations only, `src/zones.py`):** a message when PE **enters** the buy zone (discount ≥ 7%), reaches a **deeper ladder step** (9 / 11 / 13 / 15% → new invest %), at the **start of a new month** while still in the zone on a different step (different invest %), every **14 days** while still in the zone, and one short **"buy zone ended"** note. No daily status. A Sunday "bot running" note (`GE/heartbeat.py`) is sent when no buy alert went out that week.
+4. **Alerting — only when you need to buy (`src/zones.py`):** a message when PE reaches a **buy level** (7 / 9 / 11 / 13 / 15% below median) with the invest % for that level. A level already alerted does not alert again until PE has left the buy zone (leaving is silent). No status, reminder, new-month or "zone ended" messages. "PE alert job FAILED" is always sent.
 5. **Never silent on failure:** HTTP 403/timeouts, NSE schema changes, truncated data, or stale PE dates always send an explicit `PE alert job FAILED` message (Telegram falls back to plain text if Markdown is rejected) and fail the GitHub run. If every channel fails, the run fails and alert state is not recorded.
 6. A **state commit** persists alert state; it is skipped when unchanged and retries `pull --rebase` + push up to 5 times, failing the job loudly instead of silently dropping state.
 
@@ -65,7 +65,7 @@ Edit [`config.yaml`](config.yaml) to change:
 | `baseline.method` | median | Median resists outlier rally/crash skew |
 | `baseline.window_years` | 5 | Max 5 years (preserves consolidated PE purity) |
 | `trigger.margin_pct` | 7.0 | Minimum discount to fire alert (7% filters recovery noise, catches meaningful dips only) |
-| `alerts.reminder_days` | 14 | Reminder while PE stays in the buy zone without reaching a deeper step |
+| `alerts.only_buy_levels` | true | Messages only when a buy level is reached (documentation flag) |
 | `notify.channels` | [telegram] | `telegram`, `whatsapp`, `email`. Errors ("PE alert job FAILED") are ALWAYS sent |
 
 ## Strategy 2 Execution Rules (Capital Deployment)

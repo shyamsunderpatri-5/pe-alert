@@ -14,16 +14,14 @@ Price: official IBJA AM 22K rate, compared with its 30-day average. Two buys a m
 2. **Buy 2 (after Buy 1, by the 28th):** 22K ≤ Buy 1 × (1 − 1%), or the 3%-below-average rule while not above
    Buy 1; otherwise a deadline buy on the 28th.
 
-**Messages — only for a buy situation** (no daily status, start-of-month or month-end messages):
+**Messages — only when you need to buy:**
 
-* a buy instruction (dip or deadline);
-* gold **enters the buy zone** (≥ 3% below the 30-day average) or the **strong buy zone** (≥ 5%), moves from buy to
-  strong, or is **still in the zone 7 days** after the last zone message (reminder);
-* one short **"buy zone ended"** note when it leaves;
-* "no official rate today" only on a deadline day; a warning if last month's buys never got a rate.
+* a buy instruction: dip buy (Buy 1 / Buy 2 rules above) or the 15th / 28th deadline buy;
+* a buy from last month that never got a rate ("invest that today as well");
+* errors ("Gold rate check failed").
 
-The shared channel gets the market-only part of the zone messages (entered / stronger / reminder / ended), nothing
-daily. On Sundays `heartbeat.py` sends "Gold/PE bot running — no buy signal this week" unless a buy alert went out.
+Nothing else: no daily status, start-of-month, month-end, zone, reminder or "no rate today" messages. The shared
+channel gets a market-only "buy day" post on the same days.
 
 > **💡 Spot Rate vs Jeweller Rate:** This program uses international spot reference rates converted to INR. Actual jeweller or digital gold rates may differ slightly due to local GST (3%), hallmarking, and making charges.
 

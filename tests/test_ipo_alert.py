@@ -161,8 +161,8 @@ def test_full_run_sends_final_verdict_once(monkeypatch, no_holidays):
     for _ in range(2):
         ipo_alert.run(cfg(), _at(2026, 12, 14, 14, 35), dry_run=False)
     ids = [a for a, _ in sent]
-    assert ids.count("good-industries:final_verdict") == 1
-    assert any("FINAL VERDICT" in t for a, t in sent if a.endswith("final_verdict"))
+    assert ids == ["good-industries:strong_apply"]                  # the only message, sent once
+    assert "STRONG APPLY" in sent[0][1] and "FINAL DAY" in sent[0][1]
     pred = st.predictions()["good-industries"]
     assert pred["verdict"] == "STRONG APPLY" and pred["issue_price"] == 200
 
@@ -175,7 +175,7 @@ def test_listing_result_recorded_against_prediction(monkeypatch):
     monkeypatch.setattr(ipo_alert, "send", lambda text, aid, dry: sent.append((aid, text)) or True)
     ctx = {"tracker_rows": [{"name": "Good Industries", "symbol": "GOODIND", "listing_open": 250.0, "listing_close": 262.0}]}
     ipo_alert.check_results(_F(), cfg(), ctx, _at(2026, 12, 17, 18, 45), dry_run=False)
-    assert sent and "inside range" in sent[0][1]
+    assert sent == []                                                # recorded for accuracy, no message
     acc = st.accuracy()
     assert acc == {"n": 1, "direction_hit_pct": 100.0, "in_range_pct": 100.0, "avg_abs_err_pct": 2.5}
 
@@ -275,7 +275,7 @@ def test_critical_run_skips_other_work_and_never_parses_rhp(monkeypatch, no_holi
     monkeypatch.setattr(ipo_alert, "send", lambda text, aid, dry: sent.append(aid) or True)
     ipo_alert.run(cfg(), _at(2026, 12, 14, 14, 31), dry_run=False)
     assert seen == [("Good Industries Limited", False)]   # only the IPO with a due alert; RHP never parsed
-    assert "good-industries:final_verdict" in sent
+    assert "good-industries:strong_apply" in sent
 
 
 def test_calibration_message_uses_the_night_proposal(monkeypatch, no_holidays):
@@ -342,3 +342,51 @@ def test_final_verdict_logs_gmp_used(monkeypatch, no_holidays):
     log = st.verdict_gmp_log()
     rec = log["good industries"]
     assert rec["gmp"] == 68 and rec["method"] == "lower of 2" and rec["subscription"]["qib"] == 120
+
+
+
+def _one_ipo_run(monkeypatch, ipo, now, verdict=None):
+    sent = []
+    monkeypatch.setattr(ipo_alert, "Fetcher", lambda *a, **k: _F())
+    monkeypatch.setattr(collect, "market_context", lambda *a: dict(GOOD_CTX, tracker_rows=[]))
+    monkeypatch.setattr(collect, "discover", lambda *a: [ipo])
+    monkeypatch.setattr(collect, "enrich", lambda i, *a, **k: i)
+    monkeypatch.setattr(ipo_alert, "_indexes", lambda *a: ({}, {}, {}))
+    monkeypatch.setattr(ipo_alert, "send", lambda text, aid, dry: sent.append(aid) or True)
+    if verdict:
+        real = scoring.analyze
+        monkeypatch.setattr(scoring, "analyze", lambda *a, **k: {**real(*a, **k), "verdict": verdict})
+    ipo_alert.run(cfg(), now, dry_run=False)
+    return sent
+
+
+@pytest.mark.parametrize("now", [_at(2026, 12, 9, 18, 5), _at(2026, 12, 11, 16, 5), _at(2026, 12, 14, 17, 5),
+                                 _at(2026, 12, 15, 18, 10), _at(2026, 12, 17, 9, 10)])
+def test_no_ipo_messages_outside_the_final_day_verdict(monkeypatch, no_holidays, now):
+    assert _one_ipo_run(monkeypatch, healthy(), now) == []      # new IPO, update, closed, allotment, listing day
+
+
+def test_not_strong_at_2_30_then_strong_at_4_15(monkeypatch, no_holidays):
+    assert _one_ipo_run(monkeypatch, healthy(), _at(2026, 12, 14, 14, 31), verdict="APPLY SMALL") == []
+    assert _one_ipo_run(monkeypatch, healthy(), _at(2026, 12, 14, 15, 0), verdict="STRONG APPLY") == []  # not a slot
+    assert _one_ipo_run(monkeypatch, healthy(), _at(2026, 12, 14, 16, 16), verdict="STRONG APPLY") == \
+        ["good-industries:strong_apply"]
+    assert st.predictions()["good-industries"]["verdict"] == "STRONG APPLY"
+
+
+def test_avoid_is_silent_but_recorded(monkeypatch, no_holidays):
+    assert _one_ipo_run(monkeypatch, healthy(), _at(2026, 12, 14, 14, 31), verdict="AVOID") == []
+    assert st.predictions()["good-industries"]["verdict"] == "AVOID"
+    assert st.verdict_gmp_log()["good industries"]["gmp"] == 68
+
+
+def test_job_failed_alert_once_a_day(monkeypatch):
+    sent = []
+    monkeypatch.setattr(ipo_alert, "send", lambda text, aid, dry: sent.append((aid, text)) or True)
+
+    def boom():
+        raise RuntimeError("NSE schema changed")
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            ipo_alert.guarded(boom, "IPO job", _at(2026, 12, 15, 10, 0), dry_run=False)
+    assert len(sent) == 1 and sent[0][1].startswith("🔴 IPO job FAILED (RuntimeError): NSE schema changed")
