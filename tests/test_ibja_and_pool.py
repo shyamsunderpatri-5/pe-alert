@@ -166,6 +166,20 @@ class TestIbjaPdf:
         assert date(2026, 11, 29) not in r["am"]                  # SUN
         assert ga.parse_ibja_pdf_text("garbage") == {"am": {}, "pm": {}, "holidays": set()}
 
+    def test_dec_2026_layout_no_space_after_date(self):
+        # pypdf text of the 15 Dec 2026 PDF: the date runs into the first rate, no thousands separators
+        text = ("10 Gms 10 Gms 10 Gms 10 Gms 10 Gms 10 Gms 10 Gms 10 Gms 10 Gms 10 Gms 1 Kg 1 Kg\n"
+                "15-Dec-26125956 125452 115376 94467 73684 148001\n"
+                "14-Dec-26126178 125780 125673 125276 115579 115214 94634 94335 73814 73581 149999 148282\n"
+                "13-Dec-26 SUN\n12-Dec-26 SAT\n"
+                "11-Dec-26125145 127241 124644 126732 114633 116553 93859 95431 73210 74436 148788 152967\n")
+        r = ga.parse_ibja_pdf_text(text)
+        assert r["am"][date(2026, 12, 15)] == (12595.6, 11537.6) and date(2026, 12, 15) not in r["pm"]
+        assert r["am"][date(2026, 12, 14)] == (12617.8, 11557.9)     # = the home-page AM rate of 14 Dec
+        assert r["pm"][date(2026, 12, 14)] == (12578.0, 11521.4)
+        assert r["am"][date(2026, 12, 11)] == (12514.5, 11463.3)
+        assert date(2026, 12, 13) not in r["am"] and len(r["am"]) == 3
+
     def test_pdf_link_found(self):
         page = '<a href="../UploadedFiles/30DaysPdf/Pdf_1_2026 Daily Opening and Closing Market Rate.pdf">x</a>'
         assert ga._ibja_pdf_url(page) == ("https://ibjarates.com/UploadedFiles/30DaysPdf/"
