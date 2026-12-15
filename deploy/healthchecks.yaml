@@ -1,0 +1,29 @@
+# Dead-man's switch (healthchecks.io). Each check expects a ping on its schedule (IST); if a ping is late by more
+# than `grace` minutes, or a job reports failure, healthchecks.io itself alerts you (Telegram/email set up in its
+# web app). Silence from this bot then means "no buy", never "bot dead".
+#
+# Pings: deploy/run.sh  ->  https://hc-ping.com/<HC_PING_KEY>/<slug>[/start | /<exit code>]
+# Create/update the checks: python deploy/healthchecks_setup.py   (needs HC_API_KEY, read-write, in .env)
+# Every job in deploy/crontab must have a check here (tests/test_deadman.py enforces it).
+tz: Asia/Kolkata
+checks:
+  - slug: server
+    name: Server heartbeat (VM + cron alive)
+    schedule: "*/10 * * * *"
+    grace: 20
+  - slug: gold
+    name: Gold alert job
+    schedule: "5 12 * * 1-5"      # first of the day's runs; the last one is 15:05
+    grace: 200
+  - slug: pe
+    name: PE alert job
+    schedule: "30 21 * * 1-5"
+    grace: 30
+  - slug: ipo
+    name: IPO job (every 15 min, Mon-Fri)
+    schedule: "*/15 9-23 * * 1-5"
+    grace: 30
+  - slug: ipo-night
+    name: IPO night job
+    schedule: "30 1 * * *"
+    grace: 180
