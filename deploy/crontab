@@ -29,6 +29,10 @@ SHELL=/bin/bash
 # Daytime runs never parse PDFs. gold/PE/IPO share /tmp/jobs.lock, so they never run at the same time.
 30 1 * * * "$HOME/app/deploy/run.sh" ipo-night
 
+# Growth backtest fill (no messages): 3:00-8:30 AM, separate copy ~/growth-pit + data ~/growth-pit-data, under
+# /tmp/jobs.lock, nice'd, memory-capped. Stops for good when the pool is complete or after 21 nights.
+0 3 * * * "$HOME/app/deploy/run.sh" growth-pit
+
 # PE: 9:30 PM Mon-Fri, after NSE publishes the day's closing PE. Messages ONLY when a buy level is reached.
 30 21 * * 1-5 "$HOME/app/deploy/run.sh" pe
 

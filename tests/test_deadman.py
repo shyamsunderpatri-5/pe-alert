@@ -184,3 +184,67 @@ def test_growth_scan_runs_when_fill_done_or_absent(tmp_path):
     log.unlink()
     env["PIT_DATA"] = str(tmp_path / "none")
     assert _run(env, "growth").returncode == 0 and "growth/start" in log.read_text()
+# ---- growth-pit nightly fill guard (deploy/growth_pit.sh) ------------------------------------------------------
+def _pit_sandbox(tmp_path: Path, fill_left: int = 5, py_exit: int = 0) -> tuple[dict, Path]:
+    env, log = _sandbox(tmp_path, "k3y")
+    home = Path(env["HOME"])
+    (home / "growth-pit" / "growth").mkdir(parents=True)
+    data = home / "growth-pit-data"
+    data.mkdir()
+    (home / "app" / "deploy").mkdir()
+    shutil.copy(ROOT / "deploy" / "growth_pit.sh", home / "app" / "deploy" / "growth_pit.sh")
+    # fake python: records its arguments and appends the fill log line the real job writes
+    _exe(home / "venv" / "bin" / "python",
+         f'echo "$@" >> "{data}/py_args"\n'
+         f'echo \'{{"pool": 9, "left": {fill_left}}}\' >> "{data}/pit_fill_log.jsonl"\nexit {py_exit}\n')
+    import time
+    env["PIT_END_EPOCH"] = str(int(time.time()) + 3600)
+    env["PIT_LOCK"] = str(tmp_path / "pit.lock")
+    return env, data
+
+
+@needs_shell
+def test_growth_pit_runs_counts_night_and_reports(tmp_path):
+    env, data = _pit_sandbox(tmp_path)
+    r = _run(env, "growth-pit")
+    assert r.returncode == 0, r.stderr
+    assert (data / "nights").read_text().strip() == "1" and not (data / "DONE").exists()
+    args = (data / "py_args").read_text()
+    assert "-m growth.growth_job --pit-fill --seconds" in args
+    log = (tmp_path / "curl.log").read_text().split()
+    assert sorted(log) == ["https://hc-ping.com/k3y/growth-pit/0", "https://hc-ping.com/k3y/growth-pit/start"]
+
+
+@needs_shell
+def test_growth_pit_marks_done_when_pool_complete_then_does_nothing(tmp_path):
+    env, data = _pit_sandbox(tmp_path, fill_left=0)
+    assert _run(env, "growth-pit").returncode == 0
+    assert (data / "DONE").read_text().startswith("pool complete")
+    (data / "py_args").unlink()
+    assert _run(env, "growth-pit").returncode == 0 and not (data / "py_args").exists()
+
+
+@needs_shell
+def test_growth_pit_stops_after_max_nights(tmp_path):
+    env, data = _pit_sandbox(tmp_path)
+    (data / "nights").write_text("21\n")
+    assert _run(env, "growth-pit").returncode == 0
+    assert not (data / "py_args").exists() and "21 nights" in (data / "DONE").read_text()
+
+
+@needs_shell
+def test_growth_pit_missing_copy_or_late_start_is_a_quiet_success(tmp_path):
+    env, data = _pit_sandbox(tmp_path)
+    import time
+    env["PIT_END_EPOCH"] = str(int(time.time()) + 300)          # under 10 min before 08:30: skip
+    assert _run(env, "growth-pit").returncode == 0 and not (data / "py_args").exists()
+    assert not (data / "nights").exists()                        # a skipped night does not count
+    shutil.rmtree(Path(env["HOME"]) / "growth-pit")
+    assert _run(env, "growth-pit").returncode == 0
+
+
+@needs_shell
+def test_growth_pit_failure_reported(tmp_path):
+    env, data = _pit_sandbox(tmp_path, py_exit=1)
+    assert _run(env, "growth-pit").returncode == 1
+    assert "https://hc-ping.com/k3y/growth-pit/1" in (tmp_path / "curl.log").read_text().split()
