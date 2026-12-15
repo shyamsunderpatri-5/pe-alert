@@ -255,7 +255,7 @@ sources:
     index_close: "https://nsearchives.nseindia.com/content/indices/ind_close_all_{dmy}.csv"
     index_name: "Nifty 500"
     results_legacy: "https://www.nseindia.com/api/corporates-financial-results?index=equities&symbol={sym}&period=Quarterly"
-    results_integrated: "https://www.nseindia.com/api/integrated-filing-results?index=equities&symbol={sym}&type=Integrated%20Filing-%20Financials"
+    results_integrated: "https://www.nseindia.com/api/integrated-filing-results?index=equities&symbol={sym}&type=Integrated%20Filing-%20Financials&size=100"   # default page = 20 rows (older quarters cut off)
     shareholding: "https://www.nseindia.com/api/corporate-share-holdings-master?index=equities&symbol={sym}"
     pledge: "https://www.nseindia.com/api/corporate-pledgedata?index=equities&symbol={sym}"
     announcements: "https://www.nseindia.com/api/corporate-announcements?index=equities&symbol={sym}"

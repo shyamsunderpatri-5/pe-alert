@@ -211,3 +211,9 @@ def test_massive_grouped_parse_synthetic():
     out = massive.parse_grouped(j, {"AAA", "SPY"})
     assert out == {"AAA": (10.0, 9900.0), "SPY": (600.0, 3000.0)}
     assert json.dumps(out)  # serialisable
+
+
+def test_integrated_filing_url_asks_for_all_rows():
+    """NSE returns 20 rows by default; a company with more filings would silently lose its oldest quarters."""
+    from growth.config import load_config
+    assert "size=100" in load_config(with_approved=False)["sources"]["nse"]["results_integrated"]

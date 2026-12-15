@@ -117,6 +117,8 @@ def _seconds_left_tonight(cfg: dict) -> float:
 
 
 def _due(facts: dict | None, today, cfg: dict) -> bool:
+    if cfg["limits"].get("force_refresh"):
+        return True
     if not facts or facts.get("status") in ("new", "partial"):
         return True
     chk = facts.get("checked")
@@ -322,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--price-days-in", type=int, help="deeper NSE price backfill (backtest preparation)")
     ap.add_argument("--price-days-us", type=int, help="US price backfill days (Massive: 5 calls/min)")
     ap.add_argument("--bt-start-in", type=int, help="first backtest year for India")
+    ap.add_argument("--force-refresh", action="store_true", help="re-check every company's filing list now")
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # dry-run messages contain emoji (Windows consoles are not UTF-8)
         try:
@@ -338,6 +341,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg["limits"]["price_backfill_days_in"] = a.price_days_in
     if a.price_days_us:
         cfg["limits"]["price_backfill_days_us"] = a.price_days_us
+    if a.force_refresh:
+        cfg["limits"]["force_refresh"] = True
     if a.bt_start_in:
         cfg["backtest"]["start_year_in"] = a.bt_start_in
     today = now_ist().date()
