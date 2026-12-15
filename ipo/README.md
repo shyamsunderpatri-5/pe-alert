@@ -81,8 +81,8 @@ verdict is logged to `verdict_gmp.jsonl`; calibration uses it (or the GMP histor
 tracker's last GMP, which can include listing-morning information.
 
 ### 🟢 APPLY (added 2026-12-15)
-QIB ≥ 10x and GMP after the haircut between 5% and 20% of the issue price (`verdict.apply` in ipo_config.yaml), when the
-IPO is not STRONG APPLY and has no AVOID reason. Labelled "lower expected gain than STRONG APPLY". Both buy verdicts
+QIB ≥ 10x and GMP after the haircut ≥ 5% of the issue price (`verdict.apply` in ipo_config.yaml), when the IPO is not
+STRONG APPLY and has no AVOID reason (no upper GMP cap). Labelled "lower expected gain than STRONG APPLY". Both buy verdicts
 show their backtest bucket (n, % above issue with a 95% Wilson interval, avg/median/worst), rebuilt every night from the
 backtest dataset, preferring the QIB and GMP logged at the 2:30 PM verdict (older IPOs use later numbers: flagged).
 Buy alerts go to the private chat and, when connected, the shared channel in the same format; failures stay private.

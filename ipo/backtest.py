@@ -402,7 +402,7 @@ def verdict_stats(rows: list[dict], cfg: dict, today: date) -> dict:
         adj = g * (1 - hc)
         if q >= s["qib_min"] and adj >= s["haircut_gmp_min"]:
             k = "STRONG APPLY"
-        elif ap and q >= ap["qib_min"] and ap["haircut_gmp_min"] <= adj < ap["haircut_gmp_max"]:
+        elif ap and q >= ap["qib_min"] and ap["haircut_gmp_min"] <= adj < ap.get("haircut_gmp_max", float("inf")):
             k = "APPLY"
         else:
             continue
