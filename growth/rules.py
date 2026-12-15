@@ -470,3 +470,25 @@ def hard_filters(m: dict, view: dict, info: dict, cfg: dict, as_of: date) -> tup
     if hy is None or hy < H["min_history_years"] - 0.1:
         failed.append(f"under {H['min_history_years']} years of financial history ({_x(hy, 1)} yrs)")
     return failed, unknown
+
+
+def step_check(m: dict, view: dict, as_of: date, cfg: dict, checked: bool) -> dict | None:
+    """A one-quarter revenue jump >= alert.step_jump_max_pct: look in the company's own NSE announcements (only those
+    public at `as_of`) for the cause. acquisition -> inorganic, blocked; only order wins -> likely organic, needs the
+    user's OK; nothing found / not checked -> unclear, ask. None = no step change."""
+    S = cfg["alert"]
+    lim, jump, q = S.get("step_jump_max_pct"), m.get("step_jump"), m.get("step_quarter")
+    if lim is None or jump is None or jump < lim or not q:
+        return None
+    qe = date.fromisoformat(q)
+    acq_from = (qe - timedelta(days=S.get("step_acq_lookback_days", 365))).isoformat()
+    ord_from = (qe - timedelta(days=S.get("step_order_lookback_days", 540))).isoformat()
+    until = min(qe + timedelta(days=S.get("step_after_days", 75)), as_of).isoformat()
+    ev = view.get("events") or []
+    acq = [e for e in ev if e["type"] == "acquisition" and acq_from <= str(e["date"])[:10] <= until]
+    orders = [e for e in ev if e["type"] == "order_win" and ord_from <= str(e["date"])[:10] <= until]
+    status = ("acquisition" if acq else "orders" if orders else "unclear")
+    evidence = [{"date": str(e["date"])[:10], "type": e["type"], "text": e.get("text") or "", "url": e.get("url")}
+                for e in sorted(acq or orders, key=lambda e: str(e["date"]), reverse=True)]
+    return {"jump": jump, "quarter": q, "status": status, "checked": checked, "evidence": evidence,
+            "n_acq": len(acq), "n_orders": len(orders)}

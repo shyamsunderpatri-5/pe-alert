@@ -13,6 +13,7 @@
 #   EFGH:
 #     consumer: {volume_growth: 9, as_of: 2026-11-01, source: "earnings call"}
 #   step_verified: {as_of: 2026-12-15, note: "Q3 jump = organic order execution (checked results PDF)"}
-#     -> allows an alert despite a >= 50% one-quarter revenue jump (acquisitions are NOT organic: leave it out)
+#     -> allows an alert despite a >= 50% one-quarter revenue jump. Checked automatically first: an acquisition/merger
+#        announcement keeps it blocked even with this entry; order wins only = "likely organic, needs your OK"
 IN: {}
 US: {}

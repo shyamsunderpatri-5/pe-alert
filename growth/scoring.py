@@ -70,10 +70,18 @@ def qualify(a: dict, cfg: dict) -> tuple[bool, list[str]]:
         why.append(f"{len(a['red_flags'])} red flag(s)")
     if a["confidence"] not in A["confidence_allowed"]:
         why.append(f"confidence {a['confidence']}")
-    m, lim = a.get("metrics") or {}, A.get("step_jump_max_pct")
-    if lim is not None and (m.get("step_jump") or 0) >= lim and not a.get("step_verified"):
-        why.append(f"revenue step change +{m['step_jump']:.0f}% in one quarter ({m.get('step_quarter')}): acquisition, "
-                   f"one-off order or filing error? Confirm in manual_inputs.yaml (step_verified) to allow an alert")
+    st = a.get("step")
+    if st and not a.get("step_verified"):
+        head = f"revenue step change +{st['jump']:.0f}% in one quarter ({st['quarter']})"
+        if st["status"] == "acquisition":
+            ev = st["evidence"][0]
+            why.append(f"{head}: acquisition/merger announced {ev['date']} — inorganic growth, blocked")
+        elif st["status"] == "orders":
+            why.append(f"{head}: likely organic ({st['n_orders']} order win(s) announced, no acquisition) — needs your "
+                       f"OK (step_verified in manual_inputs.yaml)")
+        else:
+            why.append(f"{head}: UNCLEAR — " + ("no acquisition or order-win announcement found" if st["checked"] else
+                       "announcements not checked yet") + "; please check and confirm (step_verified)")
     return (not why), why
 
 
@@ -96,7 +104,11 @@ def analyze(view: dict, prices: list, index_prices: list, info: dict, ctx: dict,
         "hard_failed": failed, "hard_unknown": unknown, "red_flags": info["red_flags"],
         "risks": info.get("risks") or [],
     }
-    a["step_verified"] = bool(manual) and rl._manual_ok((manual or {}).get("step_verified"), as_of.isoformat())
+    a["step"] = rl.step_check(m, view, as_of, cfg, bool(info.get("events_checked")))
+    # an acquisition stays blocked even with a manual OK (inorganic growth is not what this scanner looks for)
+    own = manual if manual is not None else (m.get("manual") or {})  # this company's manual_inputs entry
+    a["step_verified"] = rl._manual_ok(own.get("step_verified"), as_of.isoformat()) and \
+        not (a["step"] and a["step"]["status"] == "acquisition")
     a["confidence"], a["data_share"] = confidence(results, cats, unknown, cfg)
     a["qualified"], a["not_qualified_because"] = qualify(a, cfg)
     return a

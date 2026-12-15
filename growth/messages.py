@@ -165,6 +165,23 @@ def full_report(a: dict, cfg: dict) -> str:
                 lines.append(f"{ICON[r['status']]} {r['id'][1:]}. {e(r['name'])}: {e(r['reason'])}")
     lines.append("\n<b>Hard filters</b>: " + (e("; ".join(a["hard_failed"])) if a["hard_failed"] else "all passed") +
                  (f" | not verified: {e(', '.join(a['hard_unknown']))}" if a["hard_unknown"] else ""))
+    st = a.get("step")
+    if st:
+        label = {"acquisition": "🔴 acquisition/merger found — inorganic, blocked",
+                 "orders": "🟡 likely organic (order wins, no acquisition) — needs your OK",
+                 "unclear": "❓ unclear — please check and confirm"}[st["status"]]
+        if a.get("step_verified"):
+            label = "✅ confirmed by you (step_verified)"
+        lines.append(f"\n<b>Revenue jump check</b>: +{st['jump']:.0f}% in quarter to {e(st['quarter'])} — {label}")
+        for ev in st["evidence"][:5]:
+            link = f' <a href="{e(ev["url"])}">PDF</a>' if ev.get("url") else ""
+            kind = "acquisition" if ev["type"] == "acquisition" else "order"
+            lines.append(f"• {e(ev['date'])} {kind}: {e(ev['text'][:140])}{link}")
+        if len(st["evidence"]) > 5:
+            lines.append(f"• … {len(st['evidence']) - 5} more")
+        if st["status"] == "unclear":
+            lines.append("No acquisition or order-win announcement in the window (press releases without text are not "
+                         "readable). Check the results PDF / investor presentation.")
     rf = a.get("red_flags")
     lines.append("<b>Red flags</b>: " + ("not checked" if rf is None else (e("; ".join(f["text"] for f in rf)) or "none")))
     lines.append(f"Data as of: {e(_asof(a))} | analysed {e(a['as_of'])}")

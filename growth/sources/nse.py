@@ -353,6 +353,15 @@ def parse_shp_xbrl(x: str) -> dict:
 
 # -- announcements -> events ----------------------------------------------------------------------------------------
 _RAISE = re.compile(r"preferential issue|qualified institutional placement|\bqip\b|rights issue|further public offer", re.I)
+# revenue step-change evidence (not red flags): inorganic (acquisition / merger) vs order wins
+_ACQ_DESC = re.compile(r"^(acquisition|amalgamation\s*/\s*merger|scheme of arrangement|merger)", re.I)
+_ACQ_TEXT = re.compile(r"acqui(?:re|red|res|ring|sition)\s+(?:of\s+)?(?:\d|100|a\s|an\s|the\s|stake|majority|controlling|"
+                       r"business|equity|shares)|share purchase agreement|business transfer agreement|slump sale|"
+                       r"amalgamation|scheme of (?:arrangement|merger)|\bmerger\b", re.I)
+_ACQ_NOT = re.compile(r"substantial acquisition|takeover regulation|regulation 29|regulation 31|incorporation of|"
+                      r"\besop|\besos|buy-?back|acquisition of shares by (?:the )?promoter", re.I)
+_ORDER = re.compile(r"bagging|receiv\w* of (?:an? )?(?:new )?orders?|orders?\s*/\s*contracts|order (?:worth|valued|of rs|"
+                    r"aggregating|inflow)|letter of (?:award|intent)|\bLoA\b|work order|purchase order", re.I)
 _AUD_NOT_STAT = re.compile(r"internal auditor|secretarial auditor|cost auditor|tax auditor", re.I)
 
 
@@ -381,8 +390,15 @@ def parse_announcements(rows: list) -> tuple[list[dict], list[dict]]:
         elif _RAISE.search(desc):
             if not last_raise or (d - last_raise).days > 45:
                 ev, last_raise = "equity_raise", d
+        if not ev:
+            if (_ACQ_DESC.search(desc) or _ACQ_TEXT.search(both)) and not _ACQ_NOT.search(both):
+                ev = "acquisition"
+            elif _ORDER.search(both):
+                ev = "order_win"
         if ev:
-            events.append({"date": iso, "filed": iso, "type": ev, "text": (desc or text)[:120], "url": url})
+            long_text = ev in ("acquisition", "order_win") and len(text) > len(desc)
+            events.append({"date": iso, "filed": iso, "type": ev, "text": (text if long_text else desc or text)[:160],
+                           "url": url})
         if desc.lower() == "investor presentation" and url and url.lower().endswith(".pdf"):
             pres.append({"date": iso, "url": url})
     return events, pres

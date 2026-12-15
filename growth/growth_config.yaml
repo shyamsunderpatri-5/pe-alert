@@ -138,6 +138,12 @@ alert:
   # A quarter-on-quarter revenue jump >= this % in the last 4 quarters (acquisition, one huge order, filing error)
   # blocks the alert until confirmed in manual_inputs.yaml: step_verified: {as_of: YYYY-MM-DD, note: "organic"}
   step_jump_max_pct: 50
+  # automatic check of the company's NSE announcements before asking: acquisition/merger in
+  # [quarter end - 365 d, quarter end + 75 d] -> blocked (inorganic, even with step_verified);
+  # only order wins in [quarter end - 540 d, ...] -> "likely organic, needs your OK"; nothing -> unclear, ask
+  step_acq_lookback_days: 365
+  step_order_lookback_days: 540
+  step_after_days: 75
 
 # ---------------------------------------------------------------------------
 # Sectors. India: NSE index "Industry" names. US: SIC ranges -> sector.
