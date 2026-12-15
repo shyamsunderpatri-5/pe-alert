@@ -101,6 +101,18 @@ def _ret(prices: list, days: int):
     return None if not then else (prices[-1][1] / then - 1) * 100
 
 
+def step_change(qs: list[dict]) -> tuple[float | None, str | None]:
+    """Biggest quarter-on-quarter revenue jump (%) within the last 4 quarters, and that quarter's end."""
+    best, qend = None, None
+    last5 = [q for q in qs if q.get("revenue")][-5:]
+    for a, b in zip(last5, last5[1:]):
+        if a["revenue"] > 0:
+            g = (b["revenue"] / a["revenue"] - 1) * 100
+            if best is None or g > best:
+                best, qend = round(g, 1), b["end"]
+    return best, qend
+
+
 def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: dict | None = None) -> dict:
     m: dict = {"as_of": as_of.isoformat(), "data_date": view.get("data_date")}
     qs, ans, bal = quarters(view), annuals(view), view.get("balance") or []
@@ -141,13 +153,7 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
             m["cagr3_basis"] = "TTM vs 3 yrs earlier"
 
     # one-quarter step change (acquisition, a single huge order, or a filing error): the alert waits for a manual OK
-    m["step_jump"], m["step_quarter"] = None, None
-    last5 = [q for q in qs if q.get("revenue")][-5:]
-    for a, b in zip(last5, last5[1:]):
-        if a["revenue"] > 0:
-            g = (b["revenue"] / a["revenue"] - 1) * 100
-            if m["step_jump"] is None or g > m["step_jump"]:
-                m["step_jump"], m["step_quarter"] = round(g, 1), b["end"]
+    m["step_jump"], m["step_quarter"] = step_change(qs)
 
     yoy = _yoy_series(qs, "revenue", 8)
     m["yoy_q"] = [round(g, 1) for _e, g in yoy]

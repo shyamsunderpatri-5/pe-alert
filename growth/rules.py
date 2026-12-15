@@ -487,8 +487,10 @@ def step_check(m: dict, view: dict, as_of: date, cfg: dict, checked: bool) -> di
     ev = view.get("events") or []
     acq = [e for e in ev if e["type"] == "acquisition" and acq_from <= str(e["date"])[:10] <= until]
     orders = [e for e in ev if e["type"] == "order_win" and ord_from <= str(e["date"])[:10] <= until]
-    status = ("acquisition" if acq else "orders" if orders else "unclear")
+    internal = [e for e in ev if e["type"] == "internal_merger" and acq_from <= str(e["date"])[:10] <= until]
+    status = ("acquisition" if acq else "unclear" if internal else "orders" if orders else "unclear")
+    shown = acq or (internal + orders) or orders
     evidence = [{"date": str(e["date"])[:10], "type": e["type"], "text": e.get("text") or "", "url": e.get("url")}
-                for e in sorted(acq or orders, key=lambda e: str(e["date"]), reverse=True)]
+                for e in sorted(shown, key=lambda e: str(e["date"]), reverse=True)]
     return {"jump": jump, "quarter": q, "status": status, "checked": checked, "evidence": evidence,
-            "n_acq": len(acq), "n_orders": len(orders)}
+            "n_acq": len(acq), "n_orders": len(orders), "n_internal": len(internal)}

@@ -175,11 +175,14 @@ def full_report(a: dict, cfg: dict) -> str:
         lines.append(f"\n<b>Revenue jump check</b>: +{st['jump']:.0f}% in quarter to {e(st['quarter'])} — {label}")
         for ev in st["evidence"][:5]:
             link = f' <a href="{e(ev["url"])}">PDF</a>' if ev.get("url") else ""
-            kind = "acquisition" if ev["type"] == "acquisition" else "order"
+            kind = {"acquisition": "acquisition", "internal_merger": "internal merger"}.get(ev["type"], "order")
             lines.append(f"• {e(ev['date'])} {kind}: {e(ev['text'][:140])}{link}")
         if len(st["evidence"]) > 5:
             lines.append(f"• … {len(st['evidence']) - 5} more")
-        if st["status"] == "unclear":
+        if st["status"] == "unclear" and st.get("n_internal"):
+            lines.append("A merger of the company's own subsidiaries can move revenue into standalone figures once "
+                         "effective (usually after NCLT approval). Check whether it applied in that quarter.")
+        elif st["status"] == "unclear":
             lines.append("No acquisition or order-win announcement in the window (press releases without text are not "
                          "readable). Check the results PDF / investor presentation.")
     rf = a.get("red_flags")

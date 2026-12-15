@@ -392,7 +392,7 @@ def parse_announcements(rows: list) -> tuple[list[dict], list[dict]]:
                 ev, last_raise = "equity_raise", d
         if not ev:
             if (_ACQ_DESC.search(desc) or _ACQ_TEXT.search(both)) and not _ACQ_NOT.search(both):
-                ev = "acquisition"
+                ev = acq_kind(both)
             elif _ORDER.search(both):
                 ev = "order_win"
         if ev:
@@ -443,6 +443,81 @@ def order_book_from_pdf(f: GrowthFetcher, cfg: dict, url: str, max_pages: int = 
             hit["page"] = i + 1
             return hit
     return None
+
+
+_GENERIC = re.compile(r"has (?:informed|submitted) (?:to )?the exchange|^\s*$", re.I)
+_ACQ_PDF = re.compile(  # a corporate deal, not "customer acquisition" / "talent acquisition" / "acquire guests"
+    r"(?:complet\w*|consummat\w*|announc\w*|signed|execut\w*|entered into|definitive|agreement)\b[^.]{0,60}?\bacqui(?:re|sition)"
+    r"|acqui(?:re|red|res|ring|sition)\s+(?:of\s+)?(?:\d+(?:\.\d+)?\s*%|(?:a\s+|the\s+)?(?:entire\s+|majority\s+|controlling\s+|"
+    r"\d+(?:\.\d+)?\s*%\s+)?(?:equity|shares|stake|share capital|business|undertaking))"
+    r"|(?:recently|has|have|had)\s+acquired\b|share purchase agreement|business transfer agreement|slump sale"
+    r"|amalgamation|scheme of (?:arrangement|merger)|\bmerger\b", re.I)
+_INTERNAL = re.compile(r"(?:wholly[\s-]*owned|step[\s-]*down|own)\s+subsidiar", re.I)
+
+
+def acq_kind(snippet: str) -> str:
+    """Merger of the company's own subsidiaries = internal restructuring, not a purchase."""
+    if _INTERNAL.search(snippet) and re.search(r"merger|amalgamation|scheme", snippet, re.I) and \
+            not re.search(r"acquired|acquisition of\s+(?:\d|100|equity|shares|stake)", snippet, re.I):
+        return "internal_merger"
+    return "acquisition"
+
+
+_ACQ_CONTEXT_NOT = re.compile(r"(?:customer|guest|talent|user|client|patient|subscriber|lead|traffic|demand|data)s?\s*$", re.I)
+PDF_CATEGORIES = ("press release", "general updates", "updates", "outcome of board meeting", "acquisition",
+                  "investor presentation", "bagging/receiving of orders/contracts")
+
+
+def unread_pdf_announcements(rows: list, start: str, end: str, done: set) -> list[dict]:
+    """Announcements in [start, end] whose own text says nothing (only "has informed the Exchange ..."), with a PDF,
+    in categories that can carry an acquisition or order: newest first."""
+    out = []
+    for r in rows or []:
+        d = _date(r.get("an_dt"))
+        url = r.get("attchmntFile") or ""
+        desc = (r.get("desc") or "").strip()
+        if not d or not url.lower().endswith(".pdf") or url in done or not (start <= d.isoformat() <= end):
+            continue
+        if desc.lower() not in PDF_CATEGORIES:
+            continue
+        text = (r.get("attchmntText") or "").strip()
+        if text and not (_GENERIC.search(text) and len(text) < 250):
+            continue
+        out.append({"date": d.isoformat(), "desc": desc, "url": url})
+    return sorted(out, key=lambda r: r["date"], reverse=True)
+
+
+def classify_pdf_text(text: str) -> tuple[str | None, str]:
+    """-> ("acquisition" | "order_win" | None, snippet around the hit)."""
+    t = re.sub(r"\s+", " ", text)
+    for kind, rx in (("acquisition", _ACQ_PDF), ("order_win", _ORDER)):
+        for mo in rx.finditer(t):
+            snip = t[max(0, mo.start() - 90): mo.end() + 110]
+            if kind == "acquisition" and (_ACQ_NOT.search(snip) or _ACQ_CONTEXT_NOT.search(t[max(0, mo.start() - 25):
+                                                                                             mo.start()])):
+                continue
+            if kind == "acquisition" and re.search(r"acquisition costs?|cost of acquisition", snip, re.I) and \
+                    not re.search(r"acquired|equity|shares|stake", snip, re.I):
+                continue
+            return (acq_kind(snip) if kind == "acquisition" else kind), snip.strip()
+    return None, ""
+
+
+def announcement_pdf(f: GrowthFetcher, cfg: dict, url: str, max_pages: int = 5) -> tuple[str | None, str]:
+    from pypdf import PdfReader
+
+    raw = f.get_bytes(url, SRC, "filings")
+    if len(raw) > cfg["sources"]["nse"]["max_pdf_mb"] * 1048576:
+        return None, ""
+    parts = []
+    for i, page in enumerate(PdfReader(io.BytesIO(raw)).pages):
+        if i >= max_pages:
+            break
+        try:
+            parts.append(page.extract_text() or "")
+        except Exception:  # a broken page never stops the scan
+            continue
+    return classify_pdf_text(" ".join(parts))
 
 
 def recent_days(n: int, today: date) -> list[date]:

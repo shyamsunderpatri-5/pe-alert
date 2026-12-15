@@ -10,7 +10,7 @@ Telegram commands for the gold plan, so you can correct what the program thinks 
     /gold           official IBJA rate + your buy trigger price (read-only, no estimates)
     /pe             live NIFTY 500 PE + buy zone (read-only)
     /ipo ...        IPO analysis: list, <name>, accuracy, gmp <name> <value>, approve (see ipo/commands.py)
-    /growth ...     growth scanner: top [in|us], <SYMBOL>, accuracy, approve (see growth/commands.py)
+    /growth ...     growth scanner: top [in|us], <SYMBOL>, accuracy, approve, verify/unverify (see growth/commands.py)
 
 Started every minute by cron (deploy/run.sh bot) and long-polls ~55 s, so replies come in seconds.
 Only messages from TELEGRAM_CHAT_ID are obeyed. State edits take the same lock file as the gold check
@@ -376,7 +376,8 @@ def growth_reply(text: str, today: date) -> list[str]:
         sys.path.insert(0, root)
     from growth import commands
 
-    return commands.handle(text, today)
+    # only reached for messages from TELEGRAM_CHAT_ID (the private chat): see poll()
+    return commands.handle(text, today, from_owner=True)
 
 
 def _handle_message(msg: dict) -> int:

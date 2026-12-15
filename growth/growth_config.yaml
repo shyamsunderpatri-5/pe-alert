@@ -144,6 +144,7 @@ alert:
   step_acq_lookback_days: 365
   step_order_lookback_days: 540
   step_after_days: 75
+  step_pdf_max: 25                # announcements without text (press releases ...): PDFs read per company per check
 
 # ---------------------------------------------------------------------------
 # Sectors. India: NSE index "Industry" names. US: SIC ranges -> sector.

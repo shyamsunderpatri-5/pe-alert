@@ -79,6 +79,9 @@ def qualify(a: dict, cfg: dict) -> tuple[bool, list[str]]:
         elif st["status"] == "orders":
             why.append(f"{head}: likely organic ({st['n_orders']} order win(s) announced, no acquisition) — needs your "
                        f"OK (step_verified in manual_inputs.yaml)")
+        elif st.get("n_internal"):
+            why.append(f"{head}: UNCLEAR — merger of own subsidiaries announced (can move revenue into standalone "
+                       f"figures), {st['n_orders']} order win(s); please check and confirm (step_verified)")
         else:
             why.append(f"{head}: UNCLEAR — " + ("no acquisition or order-win announcement found" if st["checked"] else
                        "announcements not checked yet") + "; please check and confirm (step_verified)")

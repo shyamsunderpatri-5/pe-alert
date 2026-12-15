@@ -211,3 +211,113 @@ def test_forward_return_when_stock_stopped_trading_uses_last_price():
     write_prices("IN", "DEAD", days=300, end=date(2025, 12, 1))   # stock stops a year earlier
     r = backtest._fwd("IN", "DEAD", date(2025, 6, 30), 1)
     assert r is not None and r.get("ended_early")
+
+
+# -- PDF reading for announcements without text -------------------------------------------------------------------
+PR_ROWS = [
+    _ann("12-Dec-2025 09:00:00", "Press Release", "XYZ has informed the Exchange regarding a press release dated Dec 12",
+         "https://x/pr1.pdf"),
+    _ann("01-Nov-2025 09:00:00", "Press Release", "", "https://x/pr2.pdf"),
+    _ann("05-Nov-2025 09:00:00", "Press Release", "Full text of a long release " * 20, "https://x/long.pdf"),
+    _ann("05-Nov-2025 09:00:00", "ESOP/ESOS/ESPS", "", "https://x/esop.pdf"),
+    _ann("01-Jan-2023 09:00:00", "Press Release", "", "https://x/old.pdf"),
+]
+
+
+def test_unread_pdf_announcements_picks_textless_ones_in_window_newest_first():
+    got = nse.unread_pdf_announcements(PR_ROWS, "2025-01-01", "2026-03-15", {"https://x/pr2.pdf"})
+    assert [r["url"] for r in got] == ["https://x/pr1.pdf"]
+    got = nse.unread_pdf_announcements(PR_ROWS, "2025-01-01", "2026-03-15", set())
+    assert [r["url"] for r in got] == ["https://x/pr1.pdf", "https://x/pr2.pdf"]
+
+
+def test_classify_pdf_text():
+    k, snip = nse.classify_pdf_text("XYZ Ltd today announced it has completed the acquisition of\nABC Inc, a US firm")
+    assert k == "acquisition" and "acquisition of ABC Inc" in snip
+    assert nse.classify_pdf_text("Bagged an order worth Rs 300 crore")[0] == "order_win"
+    assert nse.classify_pdf_text("Disclosure under SEBI (Substantial Acquisition of Shares and Takeovers)")[0] is None
+    assert nse.classify_pdf_text("Quarterly results: revenue up 20%")[0] is None
+    for noise in ("accelerate revenue generation through acquisition, retention, and wallet share expansion",
+                  "helps hotels navigate rising acquisition costs", "Vice President - Talent Acquisition",
+                  "help organizations increase revenue, acquire guests intelligently",
+                  "drive multi-channel customer acquisition"):
+        assert nse.classify_pdf_text(noise)[0] is None, noise
+    for deal in ("On 06 November, 2025, the Company has completed the acquisition of 100% equity shares of Sojern Inc.",
+                 "Sojern, RateGain's recently acquired AI-powered marketing platform",
+                 "the Board approved the scheme of amalgamation of ABC with the Company"):
+        assert nse.classify_pdf_text(deal)[0] == "acquisition", deal
+    assert nse.classify_pdf_text("the Board has approved the scheme for the merger of its wholly owned subsidiaries, "
+                                 "Gee Pee Aerospace and Defence")[0] == "internal_merger"
+
+
+def test_internal_merger_with_orders_is_unclear_not_blocked_as_acquisition():
+    st = _step([_ev("2025-11-05", "internal_merger", "merger of wholly owned subsidiaries"),
+                _ev("2025-12-18", "order_win", "order valued at Rs 310 crore")])
+    assert st["status"] == "unclear" and st["n_internal"] == 1 and len(st["evidence"]) == 2
+    ok, why = _qual(st)
+    assert not ok and "merger of own subsidiaries" in why[0] and "1 order win" in why[0]
+
+
+def test_enrichment_reads_pdfs_only_for_a_jump_and_only_once(monkeypatch):
+    from growth import pipeline
+    cfg = load_config(with_approved=False)
+    rows = [_p(s, e, 3, r, "consolidated", src=f"{e}.xml") for (s, e), r in zip(Q, [100, 105, 230, 240])]
+    facts = {"symbol": "JUMPCO", "periods": rows, "events": []}
+    read = []
+
+    def fake_pdf(f, cfg_, url, max_pages=5):
+        read.append(url)
+        return ("acquisition", "completed the acquisition of ABC Inc") if url.endswith("pr1.pdf") else (None, "")
+    monkeypatch.setattr(nse, "announcement_pdf", fake_pdf)
+    rows_ann = [_ann("20-Jun-2026 09:00:00", "Press Release", "", "https://x/pr1.pdf"),
+                _ann("02-May-2026 09:00:00", "Press Release", "", "https://x/pr2.pdf")]
+    pipeline._read_jump_pdfs(None, cfg, facts, rows_ann, date(2026, 12, 15), pipeline.Budget(3600, 10000))
+    assert sorted(read) == ["https://x/pr1.pdf", "https://x/pr2.pdf"]
+    (e,) = facts["events"]
+    assert e["type"] == "acquisition" and e["from_pdf"] and e["date"] == "2026-06-20" and "[PDF, Press Release]" in e["text"]
+    pipeline._read_jump_pdfs(None, cfg, facts, rows_ann, date(2026, 12, 15), pipeline.Budget(3600, 10000))
+    assert len(read) == 2  # each PDF read once
+    flat = {"symbol": "FLAT", "periods": [_p(s, e, 3, 100, src=f"{e}.xml") for s, e in Q], "events": []}
+    pipeline._read_jump_pdfs(None, cfg, flat, rows_ann, date(2026, 12, 15), pipeline.Budget(3600, 10000))
+    assert len(read) == 2 and "pdf_read" not in flat  # no jump: no PDFs
+
+
+# -- /growth verify | unverify -----------------------------------------------------------------------------------
+def test_verify_and_unverify_write_the_bot_manual_file_and_reach_scoring():
+    from growth import commands, pipeline
+    store.save_result("IN", "NETWEB", {"symbol": "NETWEB", "step": {"status": "orders", "jump": 165.0,
+                                                                    "quarter": "2025-12-31"}})
+    r = commands.handle("/growth verify NETWEB AI server orders, checked Q3 PDF", date(2026, 12, 16), from_owner=True)[0]
+    assert "Saved" in r and "+165%" in r and "next scan" in r
+    man = pipeline.load_manual()
+    assert man["IN:NETWEB"]["step_verified"] == {"as_of": "2026-12-16", "note": "AI server orders, checked Q3 PDF"}
+    assert rules_ok(man["IN:NETWEB"], "2026-12-16") and not rules_ok(man["IN:NETWEB"], "2026-12-15")
+    r = commands.handle("/growth unverify NETWEB", date(2026, 12, 17), from_owner=True)[0]
+    assert "Removed" in r and "step_verified" not in (pipeline.load_manual().get("IN:NETWEB") or {})
+    assert "no OK set" in commands.handle("/growth unverify NETWEB", date(2026, 12, 17), from_owner=True)[0]
+
+
+def rules_ok(entry, as_of):
+    from growth import rules
+    return rules._manual_ok(entry.get("step_verified"), as_of)
+
+
+def test_verify_refused_outside_private_chat_and_usage():
+    from growth import commands, pipeline
+    assert "private chat" in commands.handle("/growth verify NETWEB ok", date(2026, 12, 16))[0]
+    assert not pipeline.bot_manual_file().is_file()
+    assert "Usage" in commands.handle("/growth verify NETWEB", date(2026, 12, 16), from_owner=True)[0]
+
+
+def test_verify_on_acquisition_warns_it_stays_blocked():
+    from growth import commands
+    store.save_result("IN", "RATEGAIN", {"symbol": "RATEGAIN", "step": {"status": "acquisition", "jump": 83.0,
+                                                                        "quarter": "2025-12-31"}})
+    r = commands.handle("/growth verify RATEGAIN looks organic", date(2026, 12, 16), from_owner=True)[0]
+    assert "stays blocked" in r
+
+
+def test_bot_passes_owner_flag():
+    import inspect
+    import bot_commands
+    assert "from_owner=True" in inspect.getsource(bot_commands.growth_reply)

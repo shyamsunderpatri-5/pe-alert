@@ -72,7 +72,22 @@ def peak_mb() -> float:
 
 
 # -- manual inputs (order book, NRR, customers, TAM, volume growth) ---------------------------------------------------
+def bot_manual_file() -> Path:
+    """Entries written from Telegram (/growth verify). Lives in the data dir: the repo copy of manual_inputs.yaml is
+    reset by every deploy."""
+    from .config import data_path
+    return data_path("manual_inputs_bot.yaml")
+
+
 def load_manual(path: Path = MANUAL_FILE) -> dict:
+    out = _load_manual_file(path)
+    if path == MANUAL_FILE:
+        for k, e in _load_manual_file(bot_manual_file()).items():
+            out.setdefault(k, {}).update(e)
+    return out
+
+
+def _load_manual_file(path: Path) -> dict:
     if not path.is_file():
         return {}
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -300,9 +315,10 @@ def enrich_in(f: GrowthFetcher, cfg: dict, facts: dict, today: date, budget: Bud
     try:
         ann = f.get(cfg["sources"]["nse"]["announcements"].format(sym=sym), nse.SRC, "nse_api", as_json=True)
         events, pres = nse.parse_announcements(ann)
-        del ann
-        keep = [e for e in facts["events"] if e["type"] == "qualified_opinion"]
+        keep = [e for e in facts["events"] if e["type"] == "qualified_opinion" or e.get("from_pdf")]
         facts["events"] = keep + events
+        _read_jump_pdfs(f, cfg, facts, ann, today, budget)
+        del ann
         facts["events_checked"] = today.isoformat()
         sec_cfg = (cfg["sectors"].get(facts.get("sector")) or {})
         if sec_cfg.get("demand") == "order_book" and pres and pdf_budget[0] > 0:
@@ -324,6 +340,33 @@ def enrich_in(f: GrowthFetcher, cfg: dict, facts: dict, today: date, budget: Bud
     store.save_facts("IN", sym, facts)
     gc.collect()
     return facts
+
+
+def _read_jump_pdfs(f: GrowthFetcher, cfg: dict, facts: dict, ann: list, today: date, budget: Budget) -> None:
+    """Revenue jump >= the guard: announcements in its window that have no text of their own (press releases ...)
+    are read from their PDF and searched for acquisition / order keywords. Each PDF is read once."""
+    A = cfg["alert"]
+    jump, q = metrics.step_change(metrics.quarters(pit.view(facts, today)))
+    if jump is None or A.get("step_jump_max_pct") is None or jump < A["step_jump_max_pct"]:
+        return
+    qe = date.fromisoformat(q)
+    start = (qe - timedelta(days=max(A.get("step_acq_lookback_days", 365), A.get("step_order_lookback_days", 540))))
+    end = min(qe + timedelta(days=A.get("step_after_days", 75)), today)
+    done = set(facts.get("pdf_read") or [])
+    todo = nse.unread_pdf_announcements(ann, start.isoformat(), end.isoformat(), done)[:A.get("step_pdf_max", 25)]
+    for r in todo:
+        if not budget.ok(reserve=200):
+            break
+        try:
+            kind, snip = nse.announcement_pdf(f, cfg, r["url"])
+        except Exception as exc:  # broken / missing PDFs never stop the scan
+            logger.info("announcement PDF %s: %s", facts["symbol"], exc)
+            kind, snip = None, ""
+        done.add(r["url"])
+        if kind:
+            facts["events"].append({"date": r["date"], "filed": r["date"], "type": kind, "from_pdf": True,
+                                    "text": f"[PDF, {r['desc']}] {snip}"[:200], "url": r["url"]})
+    facts["pdf_read"] = sorted(done)
 
 
 # -- US: company facts -------------------------------------------------------------------------------------------------
