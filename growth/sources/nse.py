@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import logging
 import re
 import zipfile
@@ -79,8 +80,8 @@ EQ_SERIES = {"EQ", "BE", "BZ", "SM", "ST"}
 
 def parse_bhavcopy(raw: bytes) -> dict[str, tuple]:
     """symbol -> (close, traded value ₹, previous close). Handles the UDiFF format (Jul 2024+) and the old cm*bhav
-    format. NSE's previous close is ADJUSTED on an ex-date (split, bonus, rights): previous close / last stored close
-    gives the corporate-action factor (store.load_prices(adjusted=True))."""
+    format. NSE's previous close is NOT adjusted on an ex-date (stored for reference only); split / bonus factors
+    come from the corporate-actions list (corp_actions)."""
     z = zipfile.ZipFile(io.BytesIO(raw))
     text = z.read(z.namelist()[0]).decode("utf-8", errors="replace")
     rd = csv.DictReader(io.StringIO(text))
@@ -135,8 +136,52 @@ def fetch_day(f: GrowthFetcher, cfg: dict, d: date) -> tuple[dict | None, float 
     return rows, idx
 
 
+# -- corporate actions (splits / bonuses / consolidations) -------------------------------------------------------------
+CORP_ACTIONS = "https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date={a}&to_date={b}"
+_BONUS = re.compile(r"\bbonus\s+(\d+)\s*:\s*(\d+)", re.I)
+_FACE = re.compile(r"(?:split|sub-?division|consolidation)\b.*?from\s+(?:rs\.?|re\.?)\s*([\d.]+).*?to\s+(?:rs\.?|re\.?)\s*([\d.]+)",
+                   re.I)
+_NOT_SHARES = re.compile(r"ncrps|preference|debenture|warrant|\bncd", re.I)
+
+
+def share_multiplier(subject: str) -> float | None:
+    """Shares after / before for one corporate action: 'Bonus 1:2' (1 new per 2 held) -> 1.5; 'Face Value Split
+    (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share' -> 10; consolidation Rs 1 -> Rs 10 -> 0.1.
+    None for anything else (dividends, rights, bonus preference shares / NCRPS, ...)."""
+    if not subject or _NOT_SHARES.search(subject):
+        return None
+    mult = 1.0
+    for a, b in _BONUS.findall(subject):
+        if int(b) > 0:
+            mult *= (int(a) + int(b)) / int(b)
+    m = _FACE.search(subject)
+    if m:
+        old, new = float(m.group(1)), float(m.group(2))
+        if old > 0 and new > 0:
+            mult *= old / new
+    return None if abs(mult - 1) < 1e-9 else mult
+
+
+def corp_actions(f: GrowthFetcher, cfg: dict, a: date, b: date) -> list[tuple[str, str, float]]:
+    """[(symbol, ex-date ISO, share multiplier)] for EQ-series splits / bonuses / consolidations with ex-date in [a, b]."""
+    url = CORP_ACTIONS.format(a=a.strftime("%d-%m-%Y"), b=b.strftime("%d-%m-%Y"))
+    rows = json.loads(f.get(url, SRC, "filings") or "[]")
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        if (r.get("series") or "EQ") not in ("EQ", "BE", "BZ", "SM", "ST"):
+            continue
+        mult = share_multiplier(r.get("subject") or "")
+        try:
+            ex = datetime.strptime(r.get("exDate") or "", "%d-%b-%Y").date().isoformat()
+        except ValueError:
+            continue
+        if mult and r.get("symbol"):
+            out.append((r["symbol"], ex, round(mult, 6)))
+    return out
+
+
 # -- XBRL (results) ----------------------------------------------------------------------------------------------------
-PARSER_VERSION = 2  # 2: legacy files with undefined standard contexts (before ~2022) now parse
+PARSER_VERSION = 3  # 2: legacy files with undefined standard contexts (before ~2022) now parse; 3: diluted EPS
 
 # Legacy NSE files (before ~2022) reference the standard contexts (OneD = the quarter, FourD = year to date,
 # OneI = balance-sheet date ...) without defining them; their dates are only in the reporting-period tags.
@@ -223,6 +268,9 @@ def parse_results_xbrl(x: str, filed: str, basis: str, url: str = "") -> dict:
                    "interest": fin, "da": dep,
                    "ocf": n(d, "CashFlowsFromUsedInOperatingActivities"),
                    "capex": n(d, "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"),
+                   "eps": n(d, "DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations",
+                            "DilutedEarningsPerShareAfterExtraordinaryItems",
+                            "DilutedEarningsLossPerShareFromContinuingOperations"),
                    "src": url[-60:]}
             if any(rec[k] is not None for k in ("revenue", "pat", "ocf")):
                 periods.append(rec)

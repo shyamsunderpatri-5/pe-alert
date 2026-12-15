@@ -60,6 +60,13 @@ def build_pool(cfg: dict, dates: list[date], exclude: set[str] | None = None) ->
     return out
 
 
+def _done(facts: dict | None) -> bool:
+    """Filled with the current parser (an older one is read again: e.g. v3 adds diluted EPS), or given up."""
+    from .sources import nse
+    facts = facts or {}
+    return bool(facts.get("pit_failed") or (facts.get("pit_filled") and facts.get("parser", 1) >= nse.PARSER_VERSION))
+
+
 def load_pool() -> list[dict]:
     return (store.load_json("pit_pool_IN.json", None) or {}).get("pool") or []
 
@@ -72,7 +79,7 @@ def fill(f: GrowthFetcher, cfg: dict, today: date, budget: pipeline.Budget, comp
     for r in pool:
         sym = r["symbol"]
         facts = store.load_facts("IN", sym)
-        if facts and (facts.get("pit_filled") or facts.get("pit_failed")):
+        if _done(facts):
             skipped += 1
             continue
         if not budget.ok(reserve=120):
@@ -91,8 +98,7 @@ def fill(f: GrowthFetcher, cfg: dict, today: date, budget: pipeline.Budget, comp
                 facts["pit_failed"] = str(exc)[:80]
                 store.save_facts("IN", sym, facts)
             logger.info("pit fill %s: %s", sym, exc)
-    left = sum(1 for r in pool if not ((store.load_facts("IN", r["symbol"]) or {}).get("pit_filled") or
-                                       (store.load_facts("IN", r["symbol"]) or {}).get("pit_failed")))
+    left = sum(1 for r in pool if not _done(store.load_facts("IN", r["symbol"])))
     rep = {"pool": len(pool), "filled_now": done, "failed_now": failed, "already": skipped, "left": left}
     with open(data_path("pit_fill_log.jsonl"), "a", encoding="utf-8") as fh:
         import json

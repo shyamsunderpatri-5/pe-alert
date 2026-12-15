@@ -79,7 +79,7 @@ def price_file(mkt: str, sym: str) -> Path:
 
 
 def append_prices(mkt: str, day: date, rows: dict[str, tuple], force: bool = False) -> None:
-    """rows: symbol -> (close, traded value[, adjusted previous close]). Idempotent per day (days already stored are
+    """rows: symbol -> (close, traded value[, previous close]). Idempotent per day (days already stored are
     skipped) unless force (re-writing a day with the previous-close column: the later line wins on load)."""
     done = done_days(mkt)
     iso = day.isoformat()
@@ -114,14 +114,13 @@ def trading_days(mkt: str) -> list[str]:
     return sorted(set(p.read_text(encoding="utf-8").split())) if p.is_file() else []
 
 
-ADJ_MIN = 0.02  # previous close differing from the last close by more than this = a corporate action
 
 
 def load_prices(mkt: str, sym: str, as_of: date | None = None, adjusted: bool = False) -> list[tuple[str, float, float]]:
     """[(iso date, close, traded value)] oldest first, only days <= as_of (point-in-time).
     adjusted=False: closes as traded (market cap = shares then x close then).
-    adjusted=True: closes before each split / bonus / rights ex-date scaled by NSE's adjusted previous close, using
-    only ex-dates up to as_of (point-in-time), so returns and momentum are comparable across the ex-date."""
+    adjusted=True: closes before each split / bonus / consolidation ex-date (NSE corporate actions) scaled by its
+    factor, using only ex-dates up to as_of (point-in-time), so returns and momentum are comparable across it."""
     p = price_file(mkt, sym)
     if not p.is_file():
         return []
@@ -141,23 +140,40 @@ def load_prices(mkt: str, sym: str, as_of: date | None = None, adjusted: bool = 
     rows = sorted(seen.items())
     if not adjusted:
         return [(d, c, v) for d, (c, v, _p) in rows]
-    factors = adjustment_factors(rows)
-    out, mult = [], 1.0
-    for i in range(len(rows) - 1, -1, -1):  # newest first: scale everything before each ex-date
-        d, (c, v, _p) = rows[i]
+    if not rows:
+        return []
+    factors = adjustment_factors(mkt, sym, min(cut, rows[-1][0]))
+    out = []
+    for d, (c, v, _p) in rows:  # each close times the factors of every later ex-date
+        mult = 1.0
+        for ex, fct in factors:
+            if d < ex:
+                mult *= fct
         out.append((d, c * mult, v))
-        if d in factors:
-            mult *= factors[d]
-    return out[::-1]
-
-
-def adjustment_factors(rows: list) -> dict[str, float]:
-    """ex-date -> factor (adjusted previous close / last traded close) from rows [(date, (close, value, prev))]."""
-    out = {}
-    for (_d0, (c0, _v0, _p0)), (d1, (_c1, _v1, p1)) in zip(rows, rows[1:]):
-        if p1 and c0 > 0 and abs(p1 / c0 - 1) > ADJ_MIN:
-            out[d1] = p1 / c0
     return out
+
+
+def corp_actions(mkt: str) -> dict[str, list]:
+    """symbol -> [[ex-date, share multiplier]] (bonus 1:1 -> 2.0, split Rs 10 -> Rs 2 -> 5.0, consolidation < 1),
+    from NSE's corporate-actions list (prices/<mkt>/_corp_actions.json, kept by pipeline.update_corp_actions)."""
+    p = data_path("prices", mkt, "_corp_actions.json")
+    if not p.is_file():
+        return {}
+    mt = p.stat().st_mtime
+    if mkt not in _CA or _CA[mkt][0] != mt:
+        _CA[mkt] = (mt, (load_json(Path("prices") / mkt / "_corp_actions.json", {}) or {}).get("actions") or {})
+    return _CA[mkt][1]
+
+
+_CA: dict[str, tuple[float, dict]] = {}
+
+
+def adjustment_factors(mkt: str, sym: str, upto: str) -> list[tuple[str, float]]:
+    """[(ex-date, price factor)] for splits / bonuses / consolidations with ex-date <= upto (point-in-time). A close
+    before the ex-date times the factor is comparable with closes on and after it (bonus 1:1 -> 0.5).
+    NSE's bhavcopy previous close is NOT adjusted on ex-dates (checked: TATASTEEL split 28-Jul-2022, HDFCBANK bonus
+    26-Aug-2025), so the corporate-actions list is the source."""
+    return sorted((ex, 1.0 / m) for ex, m in corp_actions(mkt).get(sym, []) if ex <= upto and m > 0)
 
 
 # -- results (latest analysis per company; read by /growth commands) ---------------------------------------------

@@ -369,7 +369,8 @@ def evaluate(m: dict, info: dict, ctx: dict, cfg: dict) -> list[dict]:
     else:
         p = m["peg"]
         st = PASS if p < R["r24_peg_good"] else (WARN if p <= R["r24_peg_warn"] else FAIL)
-        out.append(_r("r24", st, f"P/E {m['pe']:.0f}, PEG {p:.1f}"))
+        basis = f" on {m['peg_basis']} {m['peg_growth']:.0f}%" if m.get("peg_basis") else ""
+        out.append(_r("r24", st, f"P/E {m['pe']:.0f}, PEG {p:.1f}{basis}"))
     if not loss:
         out.append(_r("r25", SKIP, "profitable (PEG used)"))
     else:

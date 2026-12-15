@@ -26,9 +26,15 @@ def _write(sym, closes, start=date(2019, 1, 1), value=5e7, prev=None):
         store.append_prices("IN", d, {sym: row}, force=True)
 
 
+def _corp(actions):
+    store.save_json("prices/IN/_corp_actions.json", {"months": [], "actions": actions})
+
+
 def test_bonus_adjusted_prices_point_in_time():
-    # 1:1 bonus on day 3: close halves, NSE previous close on the ex-date is adjusted (100 -> 50)
-    _write("BON", [100, 100, 51, 52], prev=[None, 100, 50, 51])
+    # 1:1 bonus on day 3 (NSE corporate actions): close halves; NSE's previous close is NOT adjusted (100)
+    _write("BON", [100, 100, 51, 52], prev=[None, 100, 100, 51])
+    ex = _days(date(2019, 1, 1), 3)[2].isoformat()
+    _corp({"BON": [[ex, 2.0]]})
     raw = store.load_prices("IN", "BON")
     adj = store.load_prices("IN", "BON", adjusted=True)
     assert [c for _d, c, _v in raw] == [100, 100, 51, 52]
@@ -37,9 +43,39 @@ def test_bonus_adjusted_prices_point_in_time():
     assert [c for _d, c, _v in store.load_prices("IN", "BON", d2, adjusted=True)] == [100, 100]  # ex-date not known yet
 
 
-def test_small_prev_close_differences_are_not_corporate_actions():
-    _write("NOADJ", [100, 101, 102], prev=[None, 100.5, 101])
-    assert [c for _d, c, _v in store.load_prices("IN", "NOADJ", adjusted=True)] == [100, 101, 102]
+def test_prev_close_jumps_without_a_corporate_action_are_ignored():
+    # e.g. the day after a special weekend session (Budget day, Muhurat) that the stored prices lack
+    _write("NOADJ", [100, 101, 95], prev=[None, 100.5, 104])
+    _corp({})
+    assert [c for _d, c, _v in store.load_prices("IN", "NOADJ", adjusted=True)] == [100, 101, 95]
+
+
+def test_nse_corporate_action_subjects():
+    from growth.sources.nse import share_multiplier as m
+    assert m("Bonus 1:1") == 2.0 and m("Bonus 1:2") == 1.5 and m("Bonus 2:1") == 3.0
+    assert m("Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share") == 10.0
+    assert m("Consolidation Of Shares From Re 1/- Per Share To Rs 10/- Per Share") == 0.1
+    assert m("Annual General Meeting/Bonus 1:1/Dividend - Rs 2 Per Share") == 2.0
+    for s in ("Scheme Of Arrangement - Bonus Ncrps 4:1", "Rights 2:5 @ Premium Rs 5.80/-", "Dividend - Rs 4 Per Share"):
+        assert m(s) is None
+
+
+def test_mcap_after_1_to_1_bonus_end_to_end():
+    """Filed shares 10 cr (balance date before the bonus); traded close 200 -> 100 on the ex-date."""
+    from growth import metrics
+    closes = [200.0] * 30 + [100.0] * 30
+    _write("BONCO", closes)
+    days = _days(date(2019, 1, 1), 60)
+    _corp({"BONCO": [[days[30].isoformat(), 2.0]]})
+    view = {"periods": [], "balance": [{"date": days[0].isoformat(), "filed": days[5].isoformat(), "shares": 10e7}]}
+    as_of = days[-1]
+    m = metrics.compute(view, store.load_prices("IN", "BONCO", as_of), [], as_of,
+                        adj_prices=store.load_prices("IN", "BONCO", as_of, adjusted=True))
+    assert m["shares"] == 20e7 and m["mcap"] == 100.0 * 20e7
+    before = days[20]
+    m0 = metrics.compute(view, store.load_prices("IN", "BONCO", before), [], before,
+                         adj_prices=store.load_prices("IN", "BONCO", before, adjusted=True))
+    assert m0["shares"] == 10e7 and m0["mcap"] == 200.0 * 10e7          # point-in-time: bonus not known yet
 
 
 def test_old_three_column_rows_still_load():

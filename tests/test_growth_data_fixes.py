@@ -321,3 +321,113 @@ def test_bot_passes_owner_flag():
     import inspect
     import bot_commands
     assert "from_owner=True" in inspect.getsource(bot_commands.growth_reply)
+
+
+# ---- split / bonus: share count put on today's basis; EPS growth for PEG ------------------------------------------
+from growth import metrics  # noqa: E402
+
+
+def _bonus_prices(ex="2026-06-15", pre=200.0, n=400, start=date(2025, 6, 1)):
+    """Traded closes ~200 before a 1:1 bonus, ~100 after; NSE's previous close on the ex-date is 100 (adjusted).
+    Returns (raw, adjusted) as load_prices would."""
+    from datetime import timedelta
+    raw, adj = [], []
+    for i in range(n):
+        d = (start + timedelta(days=i)).isoformat()
+        c = pre if d < ex else pre / 2
+        raw.append((d, c, 1e8))
+        adj.append((d, c / 2 if d < ex else c, 1e8))
+    return raw, adj
+
+
+def test_share_basis_ratio_for_1_to_1_bonus():
+    raw, adj = _bonus_prices()
+    R = metrics.share_basis(raw, adj)
+    assert R("2026-03-31") == 0.5 and R("2026-06-15") == 1.0 and R("2026-12-01") == 1.0
+    assert metrics.share_basis(raw, None)("2026-03-31") == 1.0
+
+
+def _bonus_view(eps_pre_bonus_filing=True):
+    """Shares filed at 31 Mar 2026: 10 cr; 1:1 bonus ex 15 Jun 2026 (20 cr after). PAT and EPS for FY23..FY26."""
+    periods, bal = [], [{"date": "2023-03-31", "filed": "2023-05-20", "shares": 10e7, "equity": 5e8},
+                        {"date": "2026-03-31", "filed": "2026-05-20", "shares": 10e7, "equity": 1e9}]
+    pats = {2023: 100e7, 2024: 120e7, 2025: 144e7, 2026: 172.8e7}             # +20%/yr
+    for y, pat in pats.items():
+        periods.append({"start": f"{y - 1}-04-01", "end": f"{y}-03-31", "months": 12, "filed": f"{y}-05-20",
+                        "basis": "consolidated", "revenue": pat * 10, "pat": pat, "eps": pat / 10e7})
+    # quarters for TTM (FY26 split in 4)
+    for e, s in (("2025-06-30", "2025-04-01"), ("2025-09-30", "2025-07-01"), ("2025-12-31", "2025-10-01"),
+                 ("2026-03-31", "2026-01-01")):
+        periods.append({"start": s, "end": e, "months": 3, "filed": e, "basis": "consolidated",
+                        "revenue": 172.8e7 * 10 / 4, "pat": 172.8e7 / 4})
+    return {"periods": periods, "balance": bal}
+
+
+def test_mcap_pe_ps_use_post_bonus_share_count():
+    raw, adj = _bonus_prices()
+    as_of = date.fromisoformat(raw[-1][0])
+    m = metrics.compute(_bonus_view(), raw, [], as_of, adj_prices=adj)
+    assert m["shares_filed"] == 10e7 and m["shares_factor"] == 2.0 and m["shares"] == 20e7
+    assert m["mcap"] == 100.0 * 20e7                       # not 100 x 10 cr (half the true value)
+    assert abs(m["pe"] - 100.0 * 20e7 / 172.8e7) < 1e-9
+    assert m["share_growth"] is not None and abs(m["share_growth"]) < 1e-9     # a bonus is not dilution
+    # before the ex-date nothing is adjusted (point-in-time)
+    pre = [r for r in raw if r[0] < "2026-06-15"]
+    m0 = metrics.compute(_bonus_view(), pre, [], date(2026, 6, 14), adj_prices=pre)
+    assert m0["shares"] == 10e7 and m0["mcap"] == 200.0 * 10e7
+
+
+def test_mcap_unchanged_without_corporate_action():
+    raw = [(r[0], 100.0, 1e8) for r in _bonus_prices()[0]]
+    m = metrics.compute(_bonus_view(), raw, [], date.fromisoformat(raw[-1][0]), adj_prices=raw)
+    assert m["shares"] == 10e7 and m["shares_factor"] == 1.0
+
+
+def test_peg_uses_diluted_eps_growth_with_actual_years():
+    raw, adj = _bonus_prices()
+    m = metrics.compute(_bonus_view(), raw, [], date.fromisoformat(raw[-1][0]), adj_prices=adj)
+    assert m["peg_basis"] == "EPS 3-yr CAGR" and abs(m["eps_cagr3"] - 20.0) < 0.05
+    assert abs(m["pat_cagr3"] - 20.0) < 0.05
+    assert abs(m["peg"] - m["pe"] / m["eps_cagr3"]) < 1e-9
+
+
+def test_eps_filed_before_a_bonus_is_put_on_the_new_basis():
+    """FY23 EPS filed before a 1:1 bonus (ex 2024-01-15), FY26 after: EPS growth must not show -50%."""
+    v = _bonus_view()
+    for p in v["periods"]:
+        if p["months"] == 12 and p["end"] >= "2024":
+            p["eps"] = p["pat"] / 20e7                       # post-bonus share count
+    raw, adj = _bonus_prices(ex="2024-01-15", start=date(2023, 1, 1), n=1450)
+    m = metrics.compute(v, raw, [], date(2026, 12, 20), adj_prices=adj)
+    assert abs(m["eps_cagr3"] - 20.0) < 0.05
+
+
+def test_peg_falls_back_to_pat_when_eps_missing_or_inconsistent():
+    v = _bonus_view()
+    for p in v["periods"]:
+        p.pop("eps", None)
+    m = metrics.compute(v, [], [], date(2026, 12, 15))
+    assert m["peg_basis"] == "PAT 3-yr CAGR"
+    v = _bonus_view()
+    for p in v["periods"]:
+        if p["months"] == 12 and p["end"] < "2024":
+            p["eps"] = p["pat"] / 10e7 * 10                 # unadjusted split the prices don't show (US) -> 10x
+    m = metrics.compute(v, [], [], date(2026, 12, 15))
+    assert m["eps_cagr3"] is None and m["peg_basis"] in ("EPS 1-yr", "PAT 3-yr CAGR")
+
+
+def test_pat_cagr3_uses_actual_years_between_periods():
+    v = _bonus_view()
+    v["periods"] = [p for p in v["periods"] if not (p["months"] == 12 and p["end"].startswith("2023"))]
+    v["periods"].append({"start": "2022-02-16", "end": "2023-02-15", "months": 12, "filed": "2023-04-20",
+                         "basis": "consolidated", "revenue": 1e9, "pat": 100e7})   # 3.12 yrs before FY26
+    v["periods"].sort(key=lambda p: p["end"])
+    m = metrics.compute(v, [], [], date(2026, 12, 15))
+    yrs = (date(2026, 3, 31) - date(2023, 2, 15)).days / 365.25
+    assert abs(m["pat_cagr3"] - ((1.728 ** (1 / yrs)) - 1) * 100) < 1e-6
+
+
+def test_nse_parser_reads_diluted_eps():
+    import inspect
+    assert "DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations" in inspect.getsource(nse)
+    assert nse.PARSER_VERSION == 3

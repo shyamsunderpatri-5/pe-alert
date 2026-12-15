@@ -21,6 +21,28 @@ def _sum(vals):
     return None if any(v is None for v in vals) else sum(vals)
 
 
+def share_basis(prices: list, adj: list | None):
+    """R(d) = adjusted close / traded close on the last trading day <= d = product of the split / bonus / rights
+    factors with an ex-date after d. A count (or per-share figure) valid at d1 is put on the share basis of d2 by
+    R(d2) / R(d1) (shares) or R(d1) / R(d2) (per share). Without adjusted prices every ratio is 1."""
+    if not prices or not adj:
+        return lambda d: 1.0
+    raw = {r[0]: r[1] for r in prices}
+    pts = [(r[0], r[1] / raw[r[0]]) for r in adj if raw.get(r[0])]
+    if not pts:
+        return lambda d: 1.0
+
+    def R(d) -> float:
+        iso = str(d)[:10]
+        best = pts[0][1]
+        for day, v in pts:
+            if day > iso:
+                break
+            best = v
+        return best
+    return R
+
+
 def quarters(view: dict) -> list[dict]:
     return [p for p in view.get("periods") or [] if p.get("months") == 3 and p.get("revenue") is not None]
 
@@ -186,7 +208,38 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
         a0 = ans[-1]
         a3 = _find(ans, _d(a0["end"]) - timedelta(days=3 * 365), 45)
         if a3 and a3 is not a0 and (a3.get("pat") or 0) > 0 and (a0.get("pat") or 0) > 0:
-            m["pat_cagr3"] = ((a0["pat"] / a3["pat"]) ** (1 / 3) - 1) * 100
+            yrs = (_d(a0["end"]) - _d(a3["end"])).days / 365.25
+            m["pat_cagr3"] = ((a0["pat"] / a3["pat"]) ** (1 / yrs) - 1) * 100
+
+    # diluted EPS growth (annual), each EPS put on the share basis of the latest one: a filing's EPS already
+    # reflects splits / bonuses before it was filed (Ind AS 33 / ASC 260), so the factors between the two filing
+    # dates are applied
+    R = share_basis(prices, adj_prices)
+    eps = [a for a in ans if a.get("eps") is not None]
+    m["eps"] = eps[-1]["eps"] if eps else None
+    m["eps_cagr3"] = m["eps_yoy"] = None
+    if eps:
+        e0 = eps[-1]
+
+        def on_basis(a):
+            return a["eps"] * R(a.get("filed") or a["end"]) / R(e0.get("filed") or e0["end"])
+
+        def consistent(a):
+            """implied diluted share count PAT / EPS may not change more than 2x between the two years: a bigger
+            jump is a split the prices do not show (US) or a unit error, and the EPS pair is not used"""
+            if not (a.get("pat") and e0.get("pat") and on_basis(a) and e0["eps"]):
+                return True
+            ratio = (e0["pat"] / e0["eps"]) / (a["pat"] / on_basis(a))
+            return ratio > 0 and 0.5 <= ratio <= 2.0
+        e3 = _find(eps, _d(e0["end"]) - timedelta(days=3 * 365), 45)
+        if e3 and e3 is not e0 and on_basis(e3) > 0 and e0["eps"] > 0 and consistent(e3):
+            yrs = (_d(e0["end"]) - _d(e3["end"])).days / 365.25
+            m["eps_cagr3"] = ((e0["eps"] / on_basis(e3)) ** (1 / yrs) - 1) * 100
+        e1 = _find(eps, _d(e0["end"]) - timedelta(days=365), 40)
+        if e1 and e1 is not e0 and consistent(e1):
+            m["eps_yoy"] = _g(e0["eps"], on_basis(e1))
+        if m["eps_cagr3"] is None and m["eps_yoy"] is None:
+            m["eps"] = None                       # no usable EPS pair: PEG falls back to PAT
 
     # -- margins -------------------------------------------------------------------------------------------------
     def margin(num, den):
@@ -225,14 +278,20 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
     m["wc_rev_growth"] = m["ttm_yoy"]
 
     # shares / dilution
+    # filed share count = shares on the balance-sheet date; a split / bonus after that date (ex-date up to the price
+    # date) multiplies it, or market cap, P/E, P/S would be understated by the split ratio
     sb = _latest(bal, "shares")
-    m["shares"] = sb["shares"] if sb else None
+    m["shares_filed"] = sb["shares"] if sb else None
+    last_px = prices[-1][0] if prices else as_of.isoformat()
+    m["shares_factor"] = R(last_px) / R(sb["date"]) if sb else None
+    m["shares"] = sb["shares"] * m["shares_factor"] if sb else None
     m["share_growth"] = None
     if sb:
         for yrs in (3, 2, 1):
             s0 = _bal_at(bal, _d(sb["date"]) - timedelta(days=365 * yrs), "shares", 75)
             if s0 and s0 is not sb and s0["shares"]:
-                m["share_growth"] = ((sb["shares"] / s0["shares"]) ** (1 / yrs) - 1) * 100
+                s0_now = s0["shares"] * R(sb["date"]) / R(s0["date"])      # bonus / split is not dilution
+                m["share_growth"] = ((sb["shares"] / s0_now) ** (1 / yrs) - 1) * 100
                 m["share_growth_years"] = yrs
                 break
 
@@ -299,7 +358,13 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
     m["mcap"] = m["price"] * m["shares"] if m["price"] and m["shares"] else None
     m["liquidity"] = statistics.median([v for _d0, _c, v in prices[-60:]]) if len(prices) >= 20 else None
     m["pe"] = m["mcap"] / m["pat_ttm"] if m["mcap"] and m["pat_ttm"] and m["pat_ttm"] > 0 else None
-    eps_growth = m["pat_cagr3"] if m["pat_cagr3"] and m["pat_cagr3"] > 0 else m["pat_growth"]
+    # PEG growth: diluted EPS (3-yr CAGR, else last year's), PAT only when the filings carry no EPS
+    if m["eps"] is not None:
+        eps_growth, m["peg_basis"] = ((m["eps_cagr3"], "EPS 3-yr CAGR") if m["eps_cagr3"] and m["eps_cagr3"] > 0
+                                      else (m["eps_yoy"], "EPS 1-yr"))
+    else:
+        eps_growth, m["peg_basis"] = ((m["pat_cagr3"], "PAT 3-yr CAGR") if m["pat_cagr3"] and m["pat_cagr3"] > 0
+                                      else (m["pat_growth"], "PAT 1-yr"))
     m["peg_growth"] = eps_growth
     m["peg"] = m["pe"] / eps_growth if m["pe"] and eps_growth and eps_growth > 0 else None
     m["ev"] = m["mcap"] + (debt or 0) - (cash or 0) if m["mcap"] else None
@@ -316,7 +381,7 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
             sh = _bal_at(bal, qe, "shares", 200)
             px = _close_on(prices, qe)
             if t and t > 0 and sh and px:
-                hist.append(px * sh["shares"] / t)
+                hist.append(px * sh["shares"] * R(qe) / R(sh["date"]) / t)
     m["ps_hist_n"] = len(hist)
     m["ps_pct_rank"] = (sum(1 for x in hist if x < m["ps"]) / len(hist) * 100) if m["ps"] and len(hist) >= 8 else None
 

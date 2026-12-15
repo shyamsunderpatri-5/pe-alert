@@ -178,6 +178,7 @@ def night(cfg: dict, dry_run: bool, sample: dict | None = None, symbols: list[st
     if "IN" in markets:
         r = rep["markets"]["IN"] = {}
         r["prices"] = pipeline.update_prices_in(f, cfg, today, budget)
+        r["corp_actions"] = pipeline.update_corp_actions(f, cfg, today, budget)
         lists = pipeline.lists_in(f, cfg)
         surv = lists["surveillance"]
         if surv is None:
@@ -344,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--price-days-us", type=int, help="US price backfill days (Massive: 5 calls/min)")
     ap.add_argument("--bt-start-in", type=int, help="first backtest year for India")
     ap.add_argument("--force-refresh", action="store_true", help="re-check every company's filing list now")
-    ap.add_argument("--backfill-prev", action="store_true", help="one-off: add NSE adjusted previous close to stored days")
+    ap.add_argument("--backfill-prev", action="store_true", help="one-off: add NSE previous close to stored days, then fetch the corporate-actions history (splits/bonuses)")
     ap.add_argument("--pit-pool", action="store_true", help="build the point-in-time backtest pool (India)")
     ap.add_argument("--pit-fill", action="store_true", help="fetch filing history for pool stocks (resumable)")
     ap.add_argument("--pit-backtest", action="store_true", help="India backtest on the point-in-time universe + analysis")
@@ -381,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.backfill_prev:
         f = GrowthFetcher(cfg, data_path("cache", "x").parent)
         print(pipeline.backfill_prev_close(f, cfg, pipeline.Budget(a.seconds or 7200, 10000)))
+        print(pipeline.update_corp_actions(f, cfg, now_ist().date(), pipeline.Budget(1800, 10000)))
         return 0
     if a.pit_pool or a.pit_fill or a.pit_backtest:
         from . import bt_analysis, pit_universe

@@ -133,7 +133,8 @@ def update_prices_in(f: GrowthFetcher, cfg: dict, today: date, budget: Budget) -
 
 
 def backfill_prev_close(f: GrowthFetcher, cfg: dict, budget: Budget) -> dict:
-    """One-off: re-read every stored India trading day to add NSE's adjusted previous close (split / bonus factors).
+    """One-off: re-read every stored India trading day to add NSE's previous close (not split-adjusted; kept for
+    reference). Split / bonus factors come from update_corp_actions.
     Newest first; resumable (days done are listed in _prev_days.txt)."""
     from .config import data_path
     marker = data_path("prices", "IN", "_prev_days.txt")
@@ -156,6 +157,44 @@ def backfill_prev_close(f: GrowthFetcher, cfg: dict, budget: Budget) -> dict:
             fh.write(iso + "\n")
         got += 1
     return {"days": got, "failed": failed, "left": len(days) - got - failed}
+
+
+def update_corp_actions(f: GrowthFetcher, cfg: dict, today: date, budget: Budget, start: date = date(2018, 1, 1)) -> dict:
+    """NSE corporate actions (splits, bonuses, consolidations) month by month since `start`, into
+    prices/IN/_corp_actions.json. Months fetched are not fetched again, except the last two (late entries)."""
+    from datetime import timedelta as _td
+    name = Path("prices") / "IN" / "_corp_actions.json"
+    db = store.load_json(name, None) or {"months": [], "actions": {}}
+    done = set(db["months"])
+    recent = {today.strftime("%Y-%m"), (today.replace(day=1) - _td(days=1)).strftime("%Y-%m")}
+    got = failed = 0
+    y, mo = start.year, start.month
+    while (y, mo) <= (today.year, today.month):
+        key = f"{y:04d}-{mo:02d}"
+        first = date(y, mo, 1)
+        last = (date(y + (mo == 12), mo % 12 + 1, 1) - _td(days=1))
+        y, mo = (y + (mo == 12), mo % 12 + 1)
+        if key in done and key not in recent:
+            continue
+        if not budget.ok(reserve=60):
+            break
+        try:
+            rows = nse.corp_actions(f, cfg, first, min(last, today))
+        except FetchError:
+            failed += 1
+            continue
+        for sym, ex, mult in rows:
+            acts = db["actions"].setdefault(sym, [])
+            if [ex, mult] not in acts:
+                acts.append([ex, mult])
+                acts.sort()
+        if key not in done:
+            db["months"].append(key)
+            done.add(key)
+        got += 1
+    db["months"].sort()
+    store.save_json(name, db)
+    return {"months_fetched": got, "failed": failed, "symbols": len(db["actions"])}
 
 
 def update_prices_us(f: GrowthFetcher, cfg: dict, today: date, keep: set[str], budget: Budget) -> dict:
@@ -286,6 +325,12 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
         # filings an older parser read as empty are fetched again (only those: raw files are not kept)
         got = {p.get("src") for p in facts["periods"]}
         empty = {r["id"] for r in chosen if r["xbrl"][-60:] not in got}
+        if facts.get("parser", 1) < 3:
+            # v3 reads diluted EPS: the annual (12-month) filings are read again, their old rows replaced
+            no_eps = {p.get("src") for p in facts["periods"] if p.get("months") == 12 and "eps" not in p}
+            again = {r["id"] for r in chosen if r["xbrl"][-60:] in no_eps}
+            facts["periods"] = [p for p in facts["periods"] if p.get("src") not in no_eps or p.get("derived")]
+            empty |= again
         facts["parsed"] = [i for i in facts["parsed"] if i not in empty]
         facts["parser"] = nse.PARSER_VERSION
     parsed = set(facts["parsed"])
@@ -298,9 +343,10 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
         facts["parsed"].append(r["id"])
         todo = todo[1:]
         del x
-        sh = (metrics._latest(facts["balance"], "shares") or {}).get("shares")
+        sb = metrics._latest(facts["balance"], "shares") or {}
         px = store.load_prices("IN", sym)
-        mc = sh * px[-1][1] if sh and px else None
+        R = metrics.share_basis(px, store.load_prices("IN", sym, adjusted=True))
+        mc = sb["shares"] * R(px[-1][0]) / R(sb["date"]) * px[-1][1] if sb.get("shares") and px else None
         facts["mcap_check"] = {"date": today.isoformat(), "mcap": mc}
         if mcap_ok("IN", mc, cfg, slack=1.25) is False:
             facts["status"] = "out_of_range"

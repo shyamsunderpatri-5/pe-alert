@@ -125,6 +125,7 @@ def parse_companyfacts(j: dict) -> dict:
     facts = j.get("facts") or {}
     flows = {k: _series(facts, "us-gaap", tags) for k, tags in FLOW_TAGS.items()}
     inst = {k: _series(facts, "us-gaap", tags) for k, tags in INSTANT_TAGS.items()}
+    eps_s = _series(facts, "us-gaap", ["EarningsPerShareDiluted"], "USD/shares")
     shares: dict = {}
     for ns, tag in SHARE_TAGS:
         for key, vals in _series(facts, ns, [tag], "shares").items():
@@ -143,6 +144,7 @@ def parse_companyfacts(j: dict) -> dict:
             rec = {"start": start, "end": end, "months": months, "filed": fd, "basis": "consolidated"}
             for k in flows:
                 rec[k] = _at(flows[k].get((start, end)), fd)
+            rec["eps"] = _at(eps_s.get((start, end)), fd)
             if rec["revenue"] is None:
                 continue
             if rec["gross_profit"] is None and rec["cost_of_revenue"] is not None:
