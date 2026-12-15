@@ -1,0 +1,125 @@
+"""Point-in-time backtest pieces on synthetic data: split/bonus-adjusted prices, the pool (delisted stocks in,
+illiquid out), universe-average excess, once-per-year counting, component IC, walk-forward gate."""
+
+import random
+from datetime import date, timedelta
+
+from growth import bt_analysis as ba
+from growth import pit_universe, store
+from growth.config import load_config
+
+CFG = load_config(with_approved=False)
+
+
+def _days(start: date, n: int):
+    d, out = start, []
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def _write(sym, closes, start=date(2019, 1, 1), value=5e7, prev=None):
+    for i, (d, c) in enumerate(zip(_days(start, len(closes)), closes)):
+        row = (c, value) if prev is None else (c, value, prev[i])
+        store.append_prices("IN", d, {sym: row}, force=True)
+
+
+def test_bonus_adjusted_prices_point_in_time():
+    # 1:1 bonus on day 3: close halves, NSE previous close on the ex-date is adjusted (100 -> 50)
+    _write("BON", [100, 100, 51, 52], prev=[None, 100, 50, 51])
+    raw = store.load_prices("IN", "BON")
+    adj = store.load_prices("IN", "BON", adjusted=True)
+    assert [c for _d, c, _v in raw] == [100, 100, 51, 52]
+    assert [round(c, 2) for _d, c, _v in adj] == [50, 50, 51, 52]   # no fake -49% return
+    d2 = date.fromisoformat(raw[1][0])
+    assert [c for _d, c, _v in store.load_prices("IN", "BON", d2, adjusted=True)] == [100, 100]  # ex-date not known yet
+
+
+def test_small_prev_close_differences_are_not_corporate_actions():
+    _write("NOADJ", [100, 101, 102], prev=[None, 100.5, 101])
+    assert [c for _d, c, _v in store.load_prices("IN", "NOADJ", adjusted=True)] == [100, 101, 102]
+
+
+def test_old_three_column_rows_still_load():
+    store.append_prices("IN", date(2020, 1, 1), {"OLD": (10.0, 1e6)})
+    store.append_prices("IN", date(2020, 1, 1), {"OLD": (10.0, 1e6, 9.9)}, force=True)
+    assert store.load_prices("IN", "OLD") == [("2020-01-01", 10.0, 1e6)]
+
+
+def test_pool_includes_delisted_and_excludes_illiquid():
+    _write("LIVE", [100.0] * 900, value=5e7)
+    _write("GONE", [100.0] * 300, value=5e7)            # stops trading in early 2020 (delisted)
+    _write("THIN", [100.0] * 900, value=1e5)            # below the liquidity floor
+    _write("PENNY", [5.0] * 900, value=5e7)             # below the price floor
+    dates = [date(2019, 11, 30), date(2021, 11, 30)]
+    pool = {r["symbol"]: r["dates"] for r in pit_universe.build_pool(CFG, dates)}
+    assert pool["LIVE"] == ["2019-11-30", "2021-11-30"]
+    assert pool["GONE"] == ["2019-11-30"]
+    assert "THIN" not in pool and "PENNY" not in pool
+    assert [r["symbol"] for r in pit_universe.load_pool()] == sorted(pool, key=pit_universe._order)
+
+
+# -- analysis -----------------------------------------------------------------------------------------------------
+def _rows(n_dates=12, n=60, signal="growth", seed=1, start_year=2019):
+    rnd = random.Random(seed)
+    rows = []
+    for k in range(n_dates):
+        d = date(start_year + k // 4, (2, 5, 8, 11)[k % 4], 28).isoformat()
+        for i in range(n):
+            cats = {c: rnd.uniform(0, 100) for c in ba.CATS}
+            ret = (cats[signal] - 50) * 0.6 + rnd.gauss(0, 15)   # the chosen component drives returns
+            rows.append({"key": f"IN:S{i}", "symbol": f"S{i}", "date": d, "overall": round(sum(cats.values()) / 7),
+                         "cats": cats, "ok_wo_overall": True, "qualified": False, "qualified_if_step_ok": False,
+                         "fwd": {"h1": {"ret": ret, "excess": ret - 5, "ended_early": False}}})
+    return rows
+
+
+def test_universe_excess_is_relative_to_same_date_average():
+    rows = _rows(n_dates=2, n=20)
+    ba.add_universe_excess(rows, [1])
+    for d in {r["date"] for r in rows}:
+        xs = [r["xu"]["h1"] for r in rows if r["date"] == d]
+        assert abs(sum(xs)) < 1e-6
+
+
+def test_once_per_year():
+    rows = [{"symbol": "NCC", "date": d} for d in ("2024-05-31", "2024-08-31", "2024-11-30", "2025-02-28")]
+    assert [r["date"] for r in ba.once_per_year(rows)] == ["2024-05-31", "2025-02-28"]
+
+
+def test_component_ic_finds_the_driver_and_report_labels_it():
+    rows = _rows(signal="momentum")
+    ba.add_universe_excess(rows, [1])
+    ic_m, nd = ba.mean_ic(rows, lambda r: r["cats"]["momentum"], 1)
+    ic_g, _ = ba.mean_ic(rows, lambda r: r["cats"]["growth"], 1)
+    assert ic_m > 0.4 and abs(ic_g) < 0.15 and nd == 12
+    cfg = {**CFG, "backtest": {**CFG["backtest"], "horizons_in": [1]}}
+    txt = ba.report(rows, cfg)
+    assert "momentum    IC +" in txt and "-> predicts" in txt
+
+
+def test_walk_forward_trains_only_on_early_dates_and_gates_alerts():
+    good = _rows(n_dates=28, signal="growth")   # 2019-2025, growth drives returns throughout
+    for r in good:
+        r["date"] = r["date"]
+    ba.add_universe_excess(good, [1])
+    wf = ba.walk_forward(good, CFG)
+    assert max(wf["weights"], key=wf["weights"].get) == "growth"
+    assert wf["test_alert"]["n"] > 0 and wf["passes"] is True
+    noise = _rows(n_dates=28, signal="growth")
+    for r in noise:  # returns unrelated to any score
+        r["fwd"]["h1"]["ret"] = random.Random(hash(r["symbol"] + r["date"])).gauss(0, 15)
+    ba.add_universe_excess(noise, [1])
+    assert ba.walk_forward(noise, CFG)["passes"] is False
+
+
+def test_walk_forward_does_not_see_test_period():
+    rows = _rows(n_dates=28, signal="growth")
+    for r in rows:   # after 2022 the driver flips to valuation: training must not know
+        if r["date"] > "2022-12-31":
+            r["fwd"]["h1"]["ret"] = (r["cats"]["valuation"] - 50) * 0.6
+    ba.add_universe_excess(rows, [1])
+    wf = ba.walk_forward(rows, CFG)
+    assert max(wf["weights"], key=wf["weights"].get) == "growth" and wf["passes"] is False

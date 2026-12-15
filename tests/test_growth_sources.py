@@ -111,13 +111,13 @@ def _zip(name, text):
 
 
 def test_bhavcopy_both_formats():
-    new = ("TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,TtlTrfVal\n"
-           "2026-12-11,2026-12-11,CM,NSE,STK,1,INE1,ABC,EQ,101.5,25000000\n"
-           "2026-12-11,2026-12-11,CM,NSE,STK,2,IN0,SGB,GB,9000,1000\n")
+    new = ("TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric,TtlTrfVal\n"
+           "2026-12-11,2026-12-11,CM,NSE,STK,1,INE1,ABC,EQ,101.5,100,25000000\n"
+           "2026-12-11,2026-12-11,CM,NSE,STK,2,IN0,SGB,GB,9000,9000,1000\n")
     old = ("SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n"
-           "ABC,EQ,1,1,1,35.75,1,1,1,1282547.7,12-DEC-2016,1,INE1,\n")
-    assert nse.parse_bhavcopy(_zip("a.csv", new)) == {"ABC": (101.5, 25000000.0)}
-    assert nse.parse_bhavcopy(_zip("b.csv", old)) == {"ABC": (35.75, 1282547.7)}
+           "ABC,EQ,1,1,1,35.75,1,35.5,1,1282547.7,12-DEC-2016,1,INE1,\n")
+    assert nse.parse_bhavcopy(_zip("a.csv", new)) == {"ABC": (101.5, 25000000.0, 100.0)}
+    assert nse.parse_bhavcopy(_zip("b.csv", old)) == {"ABC": (35.75, 1282547.7, 35.5)}
 
 
 def test_index_close_and_lists():

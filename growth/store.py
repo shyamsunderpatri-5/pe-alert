@@ -78,17 +78,21 @@ def price_file(mkt: str, sym: str) -> Path:
     return data_path("prices", mkt, _safe(sym) + ".csv")
 
 
-def append_prices(mkt: str, day: date, rows: dict[str, tuple[float, float]]) -> None:
-    """rows: symbol -> (close, traded value). Idempotent per day (days already stored are skipped)."""
+def append_prices(mkt: str, day: date, rows: dict[str, tuple], force: bool = False) -> None:
+    """rows: symbol -> (close, traded value[, adjusted previous close]). Idempotent per day (days already stored are
+    skipped) unless force (re-writing a day with the previous-close column: the later line wins on load)."""
     done = done_days(mkt)
     iso = day.isoformat()
-    if iso in done:
+    if iso in done and not force:
         return
-    for sym, (close, value) in rows.items():
+    for sym, r in rows.items():
+        close, value = r[0], r[1]
+        prev = r[2] if len(r) > 2 else None
         with open(price_file(mkt, sym), "a", encoding="utf-8") as fh:
-            fh.write(f"{iso},{close:.4f},{value:.0f}\n")
-    with open(data_path("prices", mkt, "_days.txt"), "a", encoding="utf-8") as fh:
-        fh.write(iso + "\n")
+            fh.write(f"{iso},{close:.4f},{value:.0f}" + (f",{prev:.4f}" if prev else "") + "\n")
+    if iso not in done:
+        with open(data_path("prices", mkt, "_days.txt"), "a", encoding="utf-8") as fh:
+            fh.write(iso + "\n")
 
 
 def mark_no_trading(mkt: str, day: date) -> None:
@@ -110,23 +114,50 @@ def trading_days(mkt: str) -> list[str]:
     return sorted(set(p.read_text(encoding="utf-8").split())) if p.is_file() else []
 
 
-def load_prices(mkt: str, sym: str, as_of: date | None = None) -> list[tuple[str, float, float]]:
-    """[(iso date, close, traded value)] oldest first, only days <= as_of (point-in-time)."""
+ADJ_MIN = 0.02  # previous close differing from the last close by more than this = a corporate action
+
+
+def load_prices(mkt: str, sym: str, as_of: date | None = None, adjusted: bool = False) -> list[tuple[str, float, float]]:
+    """[(iso date, close, traded value)] oldest first, only days <= as_of (point-in-time).
+    adjusted=False: closes as traded (market cap = shares then x close then).
+    adjusted=True: closes before each split / bonus / rights ex-date scaled by NSE's adjusted previous close, using
+    only ex-dates up to as_of (point-in-time), so returns and momentum are comparable across the ex-date."""
     p = price_file(mkt, sym)
     if not p.is_file():
         return []
     cut = as_of.isoformat() if as_of else "9999"
-    seen: dict[str, tuple[float, float]] = {}
+    seen: dict[str, tuple] = {}
     with open(p, encoding="utf-8") as fh:
         for line in fh:
             parts = line.rstrip().split(",")
-            if len(parts) != 3 or parts[0] > cut:
+            if len(parts) not in (3, 4) or parts[0] > cut:
                 continue
             try:
-                seen[parts[0]] = (float(parts[1]), float(parts[2]))
+                rec = (float(parts[1]), float(parts[2]), float(parts[3]) if len(parts) == 4 else None)
             except ValueError:
                 continue
-    return [(d, c, v) for d, (c, v) in sorted(seen.items())]
+            old = seen.get(parts[0])
+            seen[parts[0]] = rec if rec[2] is not None or old is None else (rec[0], rec[1], old[2])
+    rows = sorted(seen.items())
+    if not adjusted:
+        return [(d, c, v) for d, (c, v, _p) in rows]
+    factors = adjustment_factors(rows)
+    out, mult = [], 1.0
+    for i in range(len(rows) - 1, -1, -1):  # newest first: scale everything before each ex-date
+        d, (c, v, _p) = rows[i]
+        out.append((d, c * mult, v))
+        if d in factors:
+            mult *= factors[d]
+    return out[::-1]
+
+
+def adjustment_factors(rows: list) -> dict[str, float]:
+    """ex-date -> factor (adjusted previous close / last traded close) from rows [(date, (close, value, prev))]."""
+    out = {}
+    for (_d0, (c0, _v0, _p0)), (d1, (_c1, _v1, p1)) in zip(rows, rows[1:]):
+        if p1 and c0 > 0 and abs(p1 / c0 - 1) > ADJ_MIN:
+            out[d1] = p1 / c0
+    return out
 
 
 # -- results (latest analysis per company; read by /growth commands) ---------------------------------------------

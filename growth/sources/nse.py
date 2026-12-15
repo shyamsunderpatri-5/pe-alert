@@ -77,8 +77,10 @@ def parse_surveillance(asm, gsm) -> set[str]:
 EQ_SERIES = {"EQ", "BE", "BZ", "SM", "ST"}
 
 
-def parse_bhavcopy(raw: bytes) -> dict[str, tuple[float, float]]:
-    """symbol -> (close, traded value ₹). Handles the UDiFF format (Jul 2024+) and the old cm*bhav format."""
+def parse_bhavcopy(raw: bytes) -> dict[str, tuple]:
+    """symbol -> (close, traded value ₹, previous close). Handles the UDiFF format (Jul 2024+) and the old cm*bhav
+    format. NSE's previous close is ADJUSTED on an ex-date (split, bonus, rights): previous close / last stored close
+    gives the corporate-action factor (store.load_prices(adjusted=True))."""
     z = zipfile.ZipFile(io.BytesIO(raw))
     text = z.read(z.namelist()[0]).decode("utf-8", errors="replace")
     rd = csv.DictReader(io.StringIO(text))
@@ -86,8 +88,10 @@ def parse_bhavcopy(raw: bytes) -> dict[str, tuple[float, float]]:
     for r in rd:
         if "TckrSymb" in r:
             sym, ser, close, val = r.get("TckrSymb"), r.get("SctySrs"), r.get("ClsPric"), r.get("TtlTrfVal")
+            pv = r.get("PrvsClsgPric")
         else:
             sym, ser, close, val = r.get("SYMBOL"), r.get("SERIES"), r.get("CLOSE"), r.get("TOTTRDVAL")
+            pv = r.get("PREVCLOSE")
         if not sym or (ser or "").strip() not in EQ_SERIES:
             continue
         c, v = _num(close), _num(val)
@@ -95,7 +99,7 @@ def parse_bhavcopy(raw: bytes) -> dict[str, tuple[float, float]]:
             continue
         prev = out.get(sym.strip())
         if prev is None or (ser or "").strip() == "EQ":
-            out[sym.strip()] = (c, v or 0.0)
+            out[sym.strip()] = (c, v or 0.0, _num(pv) if pv else None)
     return out
 
 

@@ -113,7 +113,11 @@ def step_change(qs: list[dict]) -> tuple[float | None, str | None]:
     return best, qend
 
 
-def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: dict | None = None) -> dict:
+def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: dict | None = None,
+            adj_prices: list | None = None) -> dict:
+    """prices: closes as traded (market cap, own P/S range); adj_prices: split/bonus-adjusted closes (returns,
+    momentum, 200-DMA). Without adj_prices the traded closes are used for both."""
+    adj = adj_prices if adj_prices is not None else prices
     m: dict = {"as_of": as_of.isoformat(), "data_date": view.get("data_date")}
     qs, ans, bal = quarters(view), annuals(view), view.get("balance") or []
     m["n_quarters"] = len(qs)
@@ -316,13 +320,13 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
     m["ps_hist_n"] = len(hist)
     m["ps_pct_rank"] = (sum(1 for x in hist if x < m["ps"]) / len(hist) * 100) if m["ps"] and len(hist) >= 8 else None
 
-    m["ret_6m"], m["ret_12m"] = _ret(prices, 182), _ret(prices, 365)
+    m["ret_6m"], m["ret_12m"] = _ret(adj, 182), _ret(adj, 365)
     m["idx_6m"], m["idx_12m"] = _ret(index_prices, 182), _ret(index_prices, 365)
     m["rs_6m"] = None if m["ret_6m"] is None or m["idx_6m"] is None else m["ret_6m"] - m["idx_6m"]
     m["rs_12m"] = None if m["ret_12m"] is None or m["idx_12m"] is None else m["ret_12m"] - m["idx_12m"]
-    if len(prices) >= 200:
-        dma = statistics.mean(c for _d0, c, _v in prices[-200:])
-        m["above_200dma"] = (prices[-1][1] / dma - 1) * 100
+    if len(adj) >= 200:
+        dma = statistics.mean(c for _d0, c, _v in adj[-200:])
+        m["above_200dma"] = (adj[-1][1] / dma - 1) * 100
     else:
         m["above_200dma"] = None
 

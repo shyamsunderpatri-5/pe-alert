@@ -9,6 +9,7 @@ from growth.config import load_config
 from growth_factory import AS_OF, company, ctx_for, write_prices
 
 CFG = load_config(with_approved=False)
+ON = {**CFG, "alert": {**CFG["alert"], "enabled": True}}  # alert-flow tests: alerts switched on
 
 
 def _info(f, checked=True):
@@ -186,12 +187,12 @@ def test_alert_once_then_again_only_after_dropout(monkeypatch):
     st["first_report_sent"] = "2026-12-01T05:00"
     store.save_alert_state(st)
     a = _a()
-    growth_job.process_alerts([a], CFG, True, False)
-    growth_job.process_alerts([a], CFG, True, False)
+    growth_job.process_alerts([a], ON, True, False)
+    growth_job.process_alerts([a], ON, True, False)
     assert len(sent) == 1                                  # no duplicate
-    growth_job.process_alerts([dict(a, qualified=False, not_qualified_because=["x"])], CFG, True, False)
+    growth_job.process_alerts([dict(a, qualified=False, not_qualified_because=["x"])], ON, True, False)
     assert len(sent) == 1                                  # dropping out is silent
-    growth_job.process_alerts([a], CFG, True, False)
+    growth_job.process_alerts([a], ON, True, False)
     assert len(sent) == 2                                  # re-qualified -> one new alert
     assert len(store.read_jsonl("alerts_log.jsonl")) == 2  # both tracked
 
@@ -200,17 +201,17 @@ def test_first_report_once_and_marks_qualifiers(monkeypatch):
     sent = []
     monkeypatch.setattr(growth_job, "send", lambda text, aid, dry: sent.append((aid, text)) or True)
     a = _a()
-    growth_job.process_alerts([a], CFG, False, False)
+    growth_job.process_alerts([a], ON, False, False)
     assert sent == []                                      # initial scan not finished: nothing
-    growth_job.process_alerts([a], CFG, True, False)
+    growth_job.process_alerts([a], ON, True, False)
     assert [s[0] for s in sent] == ["first_report"]
-    growth_job.process_alerts([a], CFG, True, False)
+    growth_job.process_alerts([a], ON, True, False)
     assert len(sent) == 1                                  # no individual alert for a company in the report
 
 
 def test_dry_run_changes_no_state(monkeypatch):
     monkeypatch.setattr(growth_job, "send", lambda text, aid, dry: True)
-    growth_job.process_alerts([_a()], CFG, True, True)
+    growth_job.process_alerts([_a()], ON, True, True)
     assert store.alert_state()["first_report_sent"] is None
 
 
@@ -238,15 +239,24 @@ def test_buy_alert_goes_to_shared_channel_in_same_format(monkeypatch, channel):
     st = store.alert_state()
     st["first_report_sent"] = "2026-12-01T05:00"
     store.save_alert_state(st)
-    growth_job.process_alerts([_a()], CFG, True, False)
+    growth_job.process_alerts([_a()], ON, True, False)
     assert len(sent) == 1 and channel == [(sent[0], "HTML")]
     assert "HIGH-GROWTH BUY CANDIDATE" in channel[0][0] and "Not investment advice" in channel[0][0]
-    growth_job.process_alerts([_a()], CFG, True, False)
+    growth_job.process_alerts([_a()], ON, True, False)
     assert len(channel) == 1                                # never twice
 
 
 def test_first_report_and_failures_stay_private(monkeypatch, channel):
     monkeypatch.setattr(growth_job, "send", lambda text, aid, dry: True)
-    growth_job.process_alerts([_a()], CFG, True, False)    # first report
+    growth_job.process_alerts([_a()], ON, True, False)    # first report
     growth_job.fail_alert("boom", False)
     assert channel == []
+
+
+def test_alerts_off_by_default_send_nothing(monkeypatch):
+    assert CFG["alert"]["enabled"] is False
+    sent = []
+    monkeypatch.setattr(growth_job, "send", lambda *a, **k: sent.append(a) or True)
+    a = {"key": "IN:X", "market": "IN", "symbol": "X", "qualified": True, "overall": 90}
+    assert growth_job.process_alerts([a], CFG, True, False) == [] and sent == []
+    assert not store.alert_state().get("first_report_sent")

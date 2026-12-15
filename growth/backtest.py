@@ -40,7 +40,7 @@ def as_of_dates(cfg: dict, mkt: str, today: date) -> list[date]:
 
 def _fwd(mkt: str, sym: str, d: date, years: int) -> dict | None:
     """Return and index return from d to d + years (point-in-time entry price at d)."""
-    px = store.load_prices(mkt, sym)
+    px = store.load_prices(mkt, sym, adjusted=True)  # split / bonus adjusted: a 1:1 bonus is not a -50% return
     ix = store.load_prices(mkt, pipeline.INDEX)
     p0, i0 = _close_on(px, d), _close_on(ix, d)
     if not p0 or not i0:
@@ -59,21 +59,28 @@ def _fwd(mkt: str, sym: str, d: date, years: int) -> dict | None:
     return {"ret": r, "idx": ri, "excess": r - ri, "ended_early": ended}
 
 
-def run(cfg: dict, mkt: str, today: date, manual: dict | None = None, symbols: list[str] | None = None) -> list[dict]:
+def run(cfg: dict, mkt: str, today: date, manual: dict | None = None, symbols: list[str] | None = None,
+        pit: bool = False) -> list[dict]:
+    """pit=True (India): universe = point-in-time pool stocks with filled history (pit_universe), not today's list."""
     manual = manual or {}
     syms = symbols if symbols is not None else store.list_facts(mkt)
+    if pit:
+        from . import pit_universe
+        filled = {r["symbol"] for r in pit_universe.load_pool()}
+        syms = [s for s in syms if s in filled and (store.load_facts(mkt, s) or {}).get("pit_filled")]
     horizons = cfg["backtest"]["horizons_in" if mkt == "IN" else "horizons_us"]
     rows_out: list[dict] = []
     for d in as_of_dates(cfg, mkt, today):
-        ctx_rows, members = [], []
+        ctx_rows, members, mcaps = [], [], {}
         for s in syms:
             facts = store.load_facts(mkt, s)
             if not facts or facts.get("status") in ("excluded", "new"):
                 continue
             _v, m = pipeline.metrics_for(mkt, facts, d, manual, cfg, backtest=True)
-            if m.get("revenue_ttm") is None:
-                continue
+            if m.get("revenue_ttm") is None or (pit and sum(1 for p in _v["periods"] if p["months"] == 3) < 4):
+                continue  # (pit) half-yearly filers = SME platform, not in the universe
             ok, _why = pipeline.in_universe(mkt, {**facts, "status": "full"}, m, cfg, None, d)
+            mcaps[s] = m.get("mcap")
             ctx_rows.append(context.row(f"{mkt}:{s}", facts.get("sector"), m, ok))
             if ok:
                 members.append(s)
@@ -85,10 +92,15 @@ def run(cfg: dict, mkt: str, today: date, manual: dict | None = None, symbols: l
             fwd = {f"h{h}": _fwd(mkt, s, d, h) for h in horizons}
             # red flags were only fetched for live finalists: judge the past without that one reason (flagged)
             why = [w for w in a["not_qualified_because"] if w != "red flags not checked"]
+            # announcements (step-change cause) were only fetched live: a pick blocked ONLY by an unchecked jump
+            # is reported both ways (qualified strictly / step_unchecked)
+            why_ns = [w for w in why if not (w.startswith("revenue step change") and "not checked" in w)]
+            why_wo = [w for w in why_ns if not w.startswith("overall ")]  # for re-weighting (walk-forward)
             rows_out.append({"key": a["key"], "symbol": s, "date": d.isoformat(), "overall": a["overall"],
                              "cats": {c: a["categories"][c]["score"] for c in a["categories"]},
-                             "qualified": not why, "rf_unverified": a["red_flags"] is None,
-                             "confidence": a["confidence"], "fwd": fwd})
+                             "qualified": not why, "qualified_if_step_ok": not why_ns, "ok_wo_overall": not why_wo,
+                             "rf_unverified": a["red_flags"] is None, "sector": facts.get("sector"),
+                             "mcap": mcaps.get(s), "confidence": a["confidence"], "fwd": fwd})
         logger.info("backtest %s %s: %d companies in universe", mkt, d, len(members))
     p = data_path(f"backtest_rows_{mkt}.jsonl")
     with open(p, "w", encoding="utf-8") as fh:

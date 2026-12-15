@@ -126,6 +126,9 @@ categories:
   momentum:   {label: Mom,            weight: 5,  rules: [r27, r28]}
 
 alert:
+  # OFF until the point-in-time walk-forward test shows the alert group beats the equal-weighted universe average
+  # out of sample (user decision 2026-12-15). Scans, /growth commands and the backtest still run.
+  enabled: false
   overall_min: 80
   growth_min: 85
   demand_min: 75

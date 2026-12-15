@@ -81,6 +81,10 @@ def fail_alert(reason: str, dry_run: bool) -> None:
 
 # -- alerts ----------------------------------------------------------------------------------------------------------------
 def process_alerts(results: list[dict], cfg: dict, initial_done: bool, dry_run: bool) -> list[str]:
+    if not cfg["alert"].get("enabled", False):
+        n = sum(1 for a in results if a["qualified"])
+        logger.info("growth alerts are OFF (alert.enabled: false): %d companies meet the condition, nothing sent", n)
+        return []
     now = now_ist()
     st = store.alert_state()
     comps = st.setdefault("companies", {})
@@ -340,6 +344,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--price-days-us", type=int, help="US price backfill days (Massive: 5 calls/min)")
     ap.add_argument("--bt-start-in", type=int, help="first backtest year for India")
     ap.add_argument("--force-refresh", action="store_true", help="re-check every company's filing list now")
+    ap.add_argument("--backfill-prev", action="store_true", help="one-off: add NSE adjusted previous close to stored days")
+    ap.add_argument("--pit-pool", action="store_true", help="build the point-in-time backtest pool (India)")
+    ap.add_argument("--pit-fill", action="store_true", help="fetch filing history for pool stocks (resumable)")
+    ap.add_argument("--pit-backtest", action="store_true", help="India backtest on the point-in-time universe + analysis")
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # dry-run messages contain emoji (Windows consoles are not UTF-8)
         try:
@@ -369,6 +377,28 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.accuracy:
         print("\n".join(commands.handle("/growth accuracy", today)))
+        return 0
+    if a.backfill_prev:
+        f = GrowthFetcher(cfg, data_path("cache", "x").parent)
+        print(pipeline.backfill_prev_close(f, cfg, pipeline.Budget(a.seconds or 7200, 10000)))
+        return 0
+    if a.pit_pool or a.pit_fill or a.pit_backtest:
+        from . import bt_analysis, pit_universe
+        dates = backtest.as_of_dates(cfg, "IN", today)
+        if a.pit_pool:
+            pool = pit_universe.build_pool(cfg, dates)
+            print(f"pool: {len(pool)} stocks passed the price + liquidity screen on at least one of {len(dates)} dates")
+        if a.pit_fill:
+            f = GrowthFetcher(cfg, data_path("cache", "x").parent)
+            budget = pipeline.Budget(a.seconds or 7200, cfg["limits"]["memory_soft_mb"] * 4)
+            f.deadline = budget.end
+            lists = pipeline.lists_in(f, cfg)
+            comps = {c["symbol"]: c for c in lists["companies"]}
+            print(pit_universe.fill(f, cfg, today, budget, comps, lists["sectors"]))
+        if a.pit_backtest:
+            rows = backtest.run(cfg, "IN", today, pipeline.load_manual(), pit=True)
+            print(bt_analysis.report(rows, cfg, pit_universe.coverage(dates)))
+        print(f"peak memory: {pipeline.peak_mb():.0f} MB")
         return 0
     if a.backtest:
         manual = pipeline.load_manual()

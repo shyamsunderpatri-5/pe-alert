@@ -132,6 +132,32 @@ def update_prices_in(f: GrowthFetcher, cfg: dict, today: date, budget: Budget) -
     return {"days_added": got, "holidays": closed}
 
 
+def backfill_prev_close(f: GrowthFetcher, cfg: dict, budget: Budget) -> dict:
+    """One-off: re-read every stored India trading day to add NSE's adjusted previous close (split / bonus factors).
+    Newest first; resumable (days done are listed in _prev_days.txt)."""
+    from .config import data_path
+    marker = data_path("prices", "IN", "_prev_days.txt")
+    done = set(marker.read_text(encoding="utf-8").split()) if marker.is_file() else set()
+    days = sorted((d for d in store.done_days("IN") if d not in done and
+                   d not in (data_path("prices", "IN", "_closed.txt").read_text(encoding="utf-8").split()
+                             if data_path("prices", "IN", "_closed.txt").is_file() else [])), reverse=True)
+    got = failed = 0
+    for iso in days:
+        if not budget.ok(reserve=60):
+            break
+        try:
+            raw = f.get_bytes(nse.bhav_url(cfg, date.fromisoformat(iso)), nse.SRC, "filings")
+            rows = nse.parse_bhavcopy(raw)
+        except FetchError:
+            failed += 1
+            continue
+        store.append_prices("IN", date.fromisoformat(iso), rows, force=True)
+        with open(marker, "a", encoding="utf-8") as fh:
+            fh.write(iso + "\n")
+        got += 1
+    return {"days": got, "failed": failed, "left": len(days) - got - failed}
+
+
 def update_prices_us(f: GrowthFetcher, cfg: dict, today: date, keep: set[str], budget: Budget) -> dict:
     """Massive grouped daily; newest first. `today` is the IST date: the last completed US session is earlier."""
     done = store.done_days("US")
@@ -243,11 +269,17 @@ def _merge(facts: dict, parsed: dict) -> None:
     facts["balance"] = list(rows.values())
 
 
-def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, today: date, budget: Budget) -> dict:
+def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, today: date, budget: Budget,
+               pit: bool = False) -> dict:
+    """pit=True (point-in-time backtest fill): full history whatever today's market cap (no stage-1 stop), so
+    companies that were in range in the past but are not now (grew, shrank, delisted) are not missing."""
     sym = comp["symbol"]
     facts = store.load_facts("IN", sym) or _new_facts("IN", sym)
-    facts.update({"name": comp["name"], "isin": comp["isin"], "listed": comp["listed"].isoformat() if comp["listed"] else None,
-                  "sector": sector, "exchange": "NSE"})
+    if pit and facts["status"] == "out_of_range":
+        facts["status"] = "partial"
+    facts.update({"name": comp.get("name") or facts.get("name"), "isin": comp.get("isin") or facts.get("isin"),
+                  "listed": comp["listed"].isoformat() if comp.get("listed") else facts.get("listed"),
+                  "sector": sector or facts.get("sector"), "exchange": "NSE"})
     idx = nse.results_index(f, cfg, sym)
     chosen = nse.choose_filings(idx, cfg["limits"]["history_quarters"])
     if facts.get("parser", 1) < nse.PARSER_VERSION:
@@ -259,7 +291,7 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
     parsed = set(facts["parsed"])
     todo = [r for r in chosen if r["id"] not in parsed]
     # stage 1 (cheap): the latest filing gives the share count -> market cap; out of range -> stop here
-    if facts["status"] in ("new", "out_of_range") and todo:
+    if facts["status"] in ("new", "out_of_range") and todo and not pit:
         r = todo[0]
         x = f.get(r["xbrl"], nse.SRC, "filings")
         _merge(facts, nse.parse_results_xbrl(x, r["filed"], r["basis"], r["xbrl"]))
@@ -296,6 +328,8 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
     except FetchError:
         pass
     facts["status"] = "full" if all(r["id"] in set(facts["parsed"]) for r in chosen) else "partial"
+    if pit:
+        facts["pit_filled"] = facts["status"] == "full"
     facts["checked"] = today.isoformat()
     store.save_facts("IN", sym, facts)
     return facts
@@ -519,8 +553,9 @@ def metrics_for(mkt: str, facts: dict, as_of: date, manual: dict, cfg: dict, bac
         f2["insider_checked"] = False
     v = pit.view(f2, as_of)
     px = store.load_prices(mkt, facts["symbol"], as_of)
+    adj = store.load_prices(mkt, facts["symbol"], as_of, adjusted=True)
     ix = store.load_prices(mkt, INDEX, as_of)
-    m = metrics.compute(v, px, ix, as_of, manual.get(f"{mkt}:{facts['symbol']}"))
+    m = metrics.compute(v, px, ix, as_of, manual.get(f"{mkt}:{facts['symbol']}"), adj_prices=adj)
     return v, m
 
 
