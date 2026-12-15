@@ -44,13 +44,11 @@ ssh -i ~/.ssh/oracle_gold ubuntu@<VM_IP> 'bash ~/app/deploy/update.sh --force'  
 ```
 
 ## Settings
-- Gold (`~/app/GE/.env`): `BUY_AMOUNTS` (`11000,11000`), `BUY1_DEADLINE` (15), `BUY2_DEADLINE` (28),
-  `BUY2_BELOW_BUY1_PCT` (1.0), `BELOW_AVG_PCT` (3.0), `AVG_DAYS` (30).
-  The 30-day average comes from IBJA's daily history (~80 days on ibjarates.com), so it crosses months.
-  Buy 1 (1st–15th): first day 22K is 3% below its 30-day average, else on the 15th.
-  Buy 2 (any day after Buy 1, by the 28th): first day 22K is 1% below Buy 1, or 3% below its 30-day
-  average and not above Buy 1, else on the 28th.
-  Weekend deadlines move back to Friday; a buy missed by month end is flagged on the 1st.
+- Gold (`~/app/GE/.env`): `BUY_AMOUNTS` (`11000,11000`), `BUY1_DAY` (15), `BUY2_DAY` (28), `AVG_DAYS` (30),
+  `GOLD_BUY_REMINDERS` (1). Fixed buys on the 15th and 28th (switched from dip-buying on 2026-12-15); a weekend or
+  IBJA holiday moves the reminder forward to the next IBJA rate day; a buy missed by month end is flagged on the 1st.
+  The reminder shows the IBJA rate and its 30-day average for information. `GOLD_BUY_REMINDERS=0` = no reminders
+  at all (only the "rate check failed" error alert).
 - PE (`config.yaml`): buy alerts give a % of your remaining PE money (ladder in `src/pool.py`), lump sum in Parag Parikh Flexi Cap Fund – Direct Growth.
 
 ## Staying free

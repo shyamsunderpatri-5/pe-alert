@@ -38,16 +38,12 @@ def _no_personal(text):
 class TestMessages:
     def test_gold_message_market_only(self):
         m = share.gold_message(date(2026, 12, 3), 12602.5, 11543.9, (date(2026, 12, 2), 11358.0),
-                               12107.01, 30, 20, 3.0)
+                               12107.01, 30, 20)
         assert "22K ₹11,543.90/g | 24K ₹12,602.50/g" in m
         assert "▲1.63% vs 02 Dec (₹11,358.00)" in m
         assert "₹12,107.01 — today 4.65% below" in m
-        assert "Dip level (3% below average): 22K ≤ ₹11,743.79 — ✅ reached" in m   # 4.65% below avg
+        assert "Dip level" not in m          # no dip rule any more (fixed dates)
         _no_personal(m)
-
-    def test_gold_dip_not_reached(self):
-        m = share.gold_message(date(2026, 12, 3), 12602.5, 11800.0, None, 12107.01, 30, 20, 3.0)
-        assert "not reached (₹56.21 above)" in m
 
     def test_pe_message_market_only(self):
         r = EvalResult(date(2026, 12, 2), "NIFTY 500", 22.47, 23.51, 5, False, 4.42, "FAIR_VALUE", "x", 0,
@@ -104,8 +100,9 @@ class TestGoldRunPosts:
         st = {"month": "2026-12", "buys": [], "alerts_sent": [], "month_high": 11358.9, "month_low": 11358.9,
               "last_price": 11358.0, "last_check_date": "2026-12-02"}
         saved = self._run(monkeypatch, rates, st)
-        assert ga.run_daily_check(current_date=date(2026, 12, 3))     # Buy 1 dip day: owner + shared
-        assert len(posted) == 1 and posted[0].startswith("🟢 Gold: buy day") and "22K ₹11,543.90/g" in posted[0]
+        monkeypatch.setattr(ga, "BUY1_DEADLINE", 3)                    # make 3 Dec the fixed Buy 1 day
+        assert ga.run_daily_check(current_date=date(2026, 12, 3))     # buy day: owner + shared
+        assert len(posted) == 1 and posted[0].startswith("🗓️ Gold: planned buy day") and "22K ₹11,543.90/g" in posted[0]
         _no_personal(posted[0])
         assert any("GOLD BUY 1" in o for o in owner)                  # owner gets the full buy instruction
         monkeypatch.setattr(ga, "load_state", lambda: dict(saved))

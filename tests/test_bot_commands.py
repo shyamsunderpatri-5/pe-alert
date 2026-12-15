@@ -64,7 +64,8 @@ class TestBought:
 
     def test_bought_buy1_then_alert_logic_moves_to_buy2(self):
         st, _ = bot.handle("/bought 11475", dec(last_check_date="2026-12-04"), D)
-        st, msgs = ga.process_gold_price(11300.0, current_date=date(2026, 12, 8), state=st, avg_30d=12000.0)
+        st, msgs = ga.process_gold_price(11300.0, current_date=date(2026, 12, 28), state=st, avg_30d=12000.0,
+                                         reminders=True)
         assert any("GOLD BUY 2 of 2 TODAY" in m for m in msgs)
         assert not any("GOLD BUY 1 of 2" in m for m in msgs)
 
@@ -75,7 +76,8 @@ class TestSkip:
                   last_buy_date="2026-12-03")
         st, r = bot.handle("/skip", st0, D)
         assert st["buys"] == [] and "Removed Buy 1" in r
-        st, msgs = ga.process_gold_price(11200.0, current_date=date(2026, 12, 8), state=st, avg_30d=12000.0)
+        st, msgs = ga.process_gold_price(11200.0, current_date=date(2026, 12, 15), state=st, avg_30d=12000.0,
+                                         reminders=True)
         assert any("GOLD BUY 1 of 2 TODAY" in m for m in msgs)
 
     def test_skip_nothing(self):
@@ -142,8 +144,7 @@ class TestQuoteGold:
         out = bot.quote_gold(date(2026, 12, 3), st, r)
         assert "IBJA AM 03 Dec (official): 22K ₹11,543.90/g | 24K ₹12,602.50/g" in out
         avg = ga.avg_22k_30d(r["am"], date(2026, 12, 3))
-        lvl, _ = ga.next_buy_trigger(st["buys"], avg)
-        assert f"Buy 2 trigger: 22K ≤ ₹{lvl:,.2f}/g" in out and "not met" in out
+        assert "Next: Buy 2 of 2 on 28 Dec (fixed date" in out and "trigger" not in out
         assert f"₹{avg:,.2f}/g" in out and "official AM, 20 trading days" in out
 
     def test_not_published_shows_latest_official_no_estimate(self):
@@ -151,7 +152,7 @@ class TestQuoteGold:
         assert "hasn't published today's AM rate" in out
         assert "Latest official IBJA AM (02 Dec): 22K ₹11,358.00/g" in out
         assert "MET" not in out and "not met" not in out and "stimate" not in out
-        assert "Buy 1 trigger" in out and "15th" in out
+        assert "Next: Buy 1 of 2 on 15 Dec" in out
 
     def test_holiday(self):
         out = bot.quote_gold(date(2026, 11, 24), dec(month="2026-11"), _rates())

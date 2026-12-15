@@ -1,6 +1,7 @@
 # Gold Price Alert Program (GE)
 
-A lightweight Python tool that watches the 22K gold price in India daily and sends you a Telegram message on the optimal day to buy your monthly ₹22,000 gold allocation.
+A lightweight Python tool that reminds you on two fixed days a month to buy your ₹22,000 gold allocation, with the
+official IBJA rate and its 30-day average for information.
 
 > **⚠️ Alerts Only:** This program only sends notifications. It **never** buys gold, places orders, or moves money.
 
@@ -8,20 +9,25 @@ A lightweight Python tool that watches the 22K gold price in India daily and sen
 
 ## 📌 Buy Rules (current, see the docstring of `gold_alert.py`)
 
-Price: official IBJA AM 22K rate, compared with its 30-day average. Two buys a month (₹11,000 + ₹11,000):
+Two fixed buys a month (₹11,000 + ₹11,000), switched from dip-buying on 2026-12-15 (a 12-year GOLDBEES backtest
+found the dip rule only 0.05% cheaper than fixed dates):
 
-1. **Buy 1 (1st–15th):** 22K ≤ 30-day average × (1 − 3%); otherwise a deadline buy on the 15th.
-2. **Buy 2 (after Buy 1, by the 28th):** 22K ≤ Buy 1 × (1 − 1%), or the 3%-below-average rule while not above
-   Buy 1; otherwise a deadline buy on the 28th.
+1. **Buy 1 on the 15th** (`BUY1_DAY`).
+2. **Buy 2 on the 28th** (`BUY2_DAY`).
 
-**Messages — only when you need to buy:**
+A weekend or IBJA holiday moves the reminder **forward** to the next day IBJA publishes a rate. The reminder shows
+22K, 24K and the 30-day average of the official AM rate for information only.
 
-* a buy instruction: dip buy (Buy 1 / Buy 2 rules above) or the 15th / 28th deadline buy;
+**Messages:**
+
+* the buy reminder on those two days;
 * a buy from last month that never got a rate ("invest that today as well");
 * errors ("Gold rate check failed").
 
-Nothing else: no daily status, start-of-month, month-end, zone, reminder or "no rate today" messages. The shared
-channel gets a market-only "buy day" post on the same days.
+The shared channel gets a market-only "planned buy day" post on the same days.
+
+**`GOLD_BUY_REMINDERS=0`** (e.g. with an automatic gold-ETF SIP): no reminders, no shared post, no missed-buy or
+no-rate notices — only the "Gold rate check failed" error alert.
 
 > **💡 Spot Rate vs Jeweller Rate:** This program uses international spot reference rates converted to INR. Actual jeweller or digital gold rates may differ slightly due to local GST (3%), hallmarking, and making charges.
 
@@ -35,7 +41,7 @@ channel gets a market-only "buy day" post on the same days.
   - $1\text{ troy oz} = 31.1035\text{ grams}$
   - $24\text{K price (INR/g)} = \frac{\text{USD/oz} \times \text{USDINR}}{31.1035}$
   - $22\text{K price (INR/g)} = 24\text{K price} \times 0.916$
-- **Sanity checks:** null/0/non-numeric/absurd values (XAU outside $500–$20,000, USDINR outside 50–200, 22K outside ₹1,000–₹1,00,000/g) or a >15% one-day move (`MAX_DAILY_MOVE_PCT`) are rejected *before* any state change, so bad data can never fake a dip.
+- **Sanity checks:** null/0/non-numeric/absurd values (XAU outside $500–$20,000, USDINR outside 50–200, 22K outside ₹1,000–₹1,00,000/g) or a >15% one-day move (`MAX_DAILY_MOVE_PCT`) are rejected *before* any state change, so bad data never reaches a message.
 - **Failure Resilience:** Automatically retries 3 times (`RETRY_GAP_SECONDS`, default 5 minutes apart). If still failing, sends the Telegram notice *"Gold price check failed today, will try again tomorrow"* and exits non-zero. If a Telegram message fails to send, state is **not** saved so the next run retries.
 - **Timezone:** all dates use a fixed IST (UTC+05:30) offset, identical on Windows and UTC Linux/GitHub Actions; the daemon schedule also runs at `CHECK_TIME` IST regardless of host timezone.
 
@@ -63,10 +69,11 @@ Edit `.env` with your values:
 ```env
 TELEGRAM_BOT_TOKEN=your_bot_token_here
 TELEGRAM_CHAT_ID=your_chat_id_here
-MONTHLY_AMOUNT=22000
-BELOW_AVG_PCT=3.0
+BUY_AMOUNTS=11000,11000
+BUY1_DAY=15
+BUY2_DAY=28
 AVG_DAYS=30
-DEADLINE_DAY=28
+GOLD_BUY_REMINDERS=1
 CHECK_TIME=18:30
 ```
 
@@ -89,23 +96,14 @@ You can verify the entire alert pipeline in seconds without waiting for real pri
 ```bash
 python gold_alert.py --test
 ```
-This runs 12 built-in checks with synthetic prices (plus 36 more in `pytest tests/test_gold_alert.py`), including:
-- ✅ Test 1: Start-of-month greeting on the 1st
-- ✅ Test 2: Dip buy alert (1.5% below Month High)
-- ✅ Test 3: One-day fall buy alert (1.0% below Yesterday)
-- ✅ Test 4: Deadline alert on the 28th
-- ✅ Test 5: Month-end summary on the last day
-- ✅ Test 6–9: Deeper-dip, deadline reminder, daily status
-- ✅ Test 10: Same-day re-run idempotency
-- ✅ Test 11: Feb 28 deadline + summary
-- ✅ Test 12: Invalid price rejection
+This runs the gold regression tests in `tests/test_gold_alert.py` (fixed dates, holidays, reminders off, idempotency, rollover).
 
-### 2. Simulate a Dip Alert
+### 2. Show a Sample Reminder
 
 ```bash
-python gold_alert.py --simulate-dip
+python gold_alert.py --simulate-reminder
 ```
-Simulates a 2% drop from current month's high and generates the exact buy alert message.
+Prints the reminder the 15th would send (fake price; nothing sent or saved).
 
 ### 3. Live Dry Run
 
@@ -142,34 +140,10 @@ python gold_alert.py --check-now
 
 ---
 
-## 📱 Message Format Examples
+## 📱 Message Format Example
 
-- **Start of Month:**
-  > Gold watch started for November 2026. Price today: 22K ₹11,120/g. I will alert you if it falls 1.5% below this month's highest price. If no dip comes, I will alert you on the 28th.
-
-- **Buy Alert (Dip / Fall):**
-  > BUY ALERT: Gold 22K is ₹10,950/g today, down 1.5% from this month's high of ₹11,120/g. Time to invest your ₹22,000.
-
-- **Deadline Alert (28th):**
-  > BUY TODAY: No dip came this month. Today is the 28th. Invest your ₹22,000 today at 22K ₹11,120/g.
-
-- **Month Summary (sent on the 1st of the next month):**
-  > Gold month over: November 2026. High ₹11,250/g, Low ₹10,950/g. First buy alert sent at ₹10,950/g.
-
+> 🗓️ GOLD BUY 1 of 2 TODAY — ₹11,000 (fixed date: the 15th)
+> For info: 22K ₹12,500/g · 30-day average ₹12,650/g (today 1.2% below)
+> Decision: ✅ BUY TODAY — GOLDBEES before 3:30 PM, or pay ₹11,000 to the shop.
 
 ---
-
-## 🔭 Market Watch (Khazana + live gold + GOLDBEES)
-
-`market_watch.py` runs every 15 minutes from cron (`run.sh watch`) and appends one row to
-`~/data/market_watch.jsonl`: the Khazana Jewellery 22K/24K rate (public page
-`khazanajewellery.com/gold-rate.html`, GST included), the live XAU/USD-INR price and the shop rate it
-implies (spot 22K × 1.15 import duty × 1.03 GST), the official India rate (latest IBJA AM/PM, home page only)
-and that rate + 3% GST, the India retail rate most sites quote (Goodreturns city page, `RETAIL_CITY`,
-default hyderabad — it matched Khazana exactly on 4 Dec 2026), the gaps between Khazana and each, and
-the GOLDBEES ETF price.
-It sends **no** Telegram messages; it collects data to learn when Khazana changes its rate.
-
-- Report: `python market_watch.py --report [--days 7]` (rate changes with times, change hours, gap stats).
-- The daily gold alert and the `/gold` bot reply also show the live Khazana rate (grams per shop
-  payment are computed at Khazana's rate) and the GOLDBEES quote. If either site is down, that line is left out.
