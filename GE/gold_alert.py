@@ -296,11 +296,12 @@ def parse_ibja_pdf_text(text: str) -> dict:
     Text of IBJA's official 30-day PDF -> {"am": {date: (24K, 22K)}, "pm": {...}, "holidays": {date}}
     in ₹/g (the PDF is per 10 g). A full row is date + 12 numbers: 999, 995, 916, 750, 585, silver,
     each as AM then PM ("-" = not published). A row with 6 numbers has the AM rates only (PM not out yet).
+    Since Dec 2026 the text has no space between the date and the first rate ("15-Dec-26125956 125452 ...").
     """
     import re as _re
     out: dict = {"am": {}, "pm": {}, "holidays": set()}
     for line in text.splitlines():
-        m = _re.match(r"\s*(\d{2}-[A-Za-z]{3}-\d{2})\s+(.*)$", line)
+        m = _re.match(r"\s*(\d{2}-[A-Za-z]{3}-\d{2})\s*(.*)$", line)
         if not m:
             continue
         try:
