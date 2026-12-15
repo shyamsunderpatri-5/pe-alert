@@ -23,6 +23,10 @@ checks:
     name: IPO job (every 15 min, Mon-Fri)
     schedule: "*/15 9-23 * * 1-5"
     grace: 30
+  - slug: growth-pit
+    name: Growth backtest fill (nightly, temporary)
+    schedule: "0 3 * * *"
+    grace: 360                    # waits for the jobs lock, then runs until 08:30
   - slug: ipo-night
     name: IPO night job
     schedule: "30 1 * * *"

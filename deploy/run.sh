@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run one alert job on the Oracle server.  Usage: run.sh gold | pe | bot | watch | ipo | ipo-night | growth | growth-backtest | heartbeat
+# Run one alert job on the Oracle server.  Usage: run.sh gold | pe | bot | watch | ipo | ipo-night | growth | growth-backtest | growth-pit | heartbeat
 # Code lives in ~/app (git clone, auto-updated); state + logs live in ~/data (never touched by git).
 APP="$HOME/app"; DATA="$HOME/data"; PY="$HOME/venv/bin/python"
 export GOLD_STATE_FILE="$DATA/gold_state.json" BOT_OFFSET_FILE="$DATA/bot_offset.json" PE_STATE_FILE="$DATA/alert_state.json" PE_POOL_FILE="$DATA/pe_pool.json" SHARE_FILE="$DATA/share.json" MARKET_WATCH_FILE="$DATA/market_watch.jsonl" IPO_DATA_DIR="$DATA/ipo" GROWTH_DATA_DIR="$DATA/growth"
@@ -66,7 +66,10 @@ case "$1" in
   growth-backtest)
     if [ "$(date +%d)" -gt 7 ] || pit_fill_running; then hc growth-backtest 0; exit 0; fi
     cd "$APP" && hcjob growth-backtest flock -n -E 0 /tmp/growth.lock flock -w 3600 "$JOBS_LOCK" nice -n 15 timeout -k 60 12600 "$PY" -m growth.growth_job --backtest >> "$DATA/logs/growth.log" 2>&1 ;;
+  # growth-pit: nightly point-in-time backtest fill (separate copy + data folder, sends nothing); guarded, see
+  # deploy/growth_pit.sh - exits 0 at once when the pool is complete or after 21 nights
+  growth-pit) hcjob growth-pit sh "$APP/deploy/growth_pit.sh" ;;
   # heartbeat: proves the server and cron are alive (healthchecks.io alerts if it stops)
   heartbeat) hc server ;;
-  *)    echo "usage: run.sh gold|pe|bot|watch|ipo|ipo-night|growth|growth-backtest|heartbeat" >&2; exit 2 ;;
+  *)    echo "usage: run.sh gold|pe|bot|watch|ipo|ipo-night|growth|growth-backtest|growth-pit|heartbeat" >&2; exit 2 ;;
 esac
