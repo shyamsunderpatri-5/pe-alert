@@ -1,0 +1,19 @@
+# Manual / judgement inputs for rules that have no free structured source. Edit, commit, deploy.
+# Every entry needs as_of (the date the number became public): it only counts from that date (backtests too).
+# Units: value_cr (₹ crore), value_usd_bn, value_usd_m. Missing = N/A (left out of the score, lowers coverage).
+#
+# IN:
+#   KAYNES:
+#     order_book: {value_cr: 8099, inflow_growth: 25, as_of: 2026-11-15, source: "Q2 FY27 investor presentation p.5"}
+#     tam: {value_cr: 500000, as_of: 2026-11-15, source: "judgement: India EMS market FY30"}
+# US:
+#   ABCD:
+#     saas: {nrr: 118, customer_growth: 12, as_of: 2026-11-05, source: "10-Q Q3 FY26"}
+#     tam: {value_usd_bn: 40, as_of: 2026-11-05, source: "judgement: company investor day"}
+#   EFGH:
+#     consumer: {volume_growth: 9, as_of: 2026-11-01, source: "earnings call"}
+#   step_verified: {as_of: 2026-12-15, note: "Q3 jump = organic order execution (checked results PDF)"}
+#     -> allows an alert despite a >= 50% one-quarter revenue jump. Checked automatically first: an acquisition/merger
+#        announcement keeps it blocked even with this entry; order wins only = "likely organic, needs your OK"
+IN: {}
+US: {}

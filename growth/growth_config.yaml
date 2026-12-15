@@ -1,0 +1,332 @@
+# Long-Term Growth Scanner — every threshold, weight, universe limit, source and schedule lives here.
+# Secrets come from env vars only: SEC_USER_AGENT, MASSIVE_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
+# Nothing here is investment advice: the scanner produces screening candidates that can be wrong.
+
+disclaimer: "Not investment advice. Screening result, can be wrong. Do your own research."
+
+# ---------------------------------------------------------------------------
+# Universe
+# ---------------------------------------------------------------------------
+universe:
+  IN:
+    exchange: NSE                 # BSE blocks automated access (HTTP 403) -> BSE-only companies are skipped + logged
+    include_sme: false
+    series: [EQ]                  # BE/BZ (trade-to-trade / non-compliant) are excluded
+    mcap_min: 5.0e+9              # ₹500 Cr
+    mcap_max: 5.0e+11             # ₹50,000 Cr
+    min_price: 20                 # penny stock floor (₹)
+    min_median_traded_value: 1.0e+7   # ₹1 Cr median daily traded value (last 60 sessions)
+    exclude_surveillance: true    # ASM / GSM lists (NSE)
+  US:
+    exchanges: [NYSE, Nasdaq]     # OTC, CBOE, etc. excluded
+    mcap_min: 3.0e+8              # $300M
+    mcap_max: 5.0e+10             # $50B
+    min_price: 5
+    min_median_traded_value: 3.0e+6   # $3M median daily dollar volume
+    exclude_sic: [6770]           # blank checks (SPACs)
+    exclude_foreign_forms: [20-F, 40-F, 6-K]   # foreign private issuers (incl. large ADRs)
+    require_forms: [10-K, 10-Q]
+    exclude_name_regex: "(?i)\\b(acquisition corp|acquisition co|capital acquisition|merger corp|spac)\\b"
+  bonus_listed_within_years: 10
+  liquidity_days: 60
+  ipo_feed_min_listed_quarters: 4   # IPOs from ipo/ join once they have 4+ quarters of listed results
+
+# ---------------------------------------------------------------------------
+# Rules (each PASS / WARN / FAIL / N/A). N/A rules are left out of the score; a category only counts toward
+# the alert gate if >= coverage_min of its rules have real data.
+# ---------------------------------------------------------------------------
+rules:
+  # A. Growth
+  r1_cagr3_strong: 30
+  r1_cagr3_good: 20
+  r1_cagr3_fail_below: 15
+  r2_ttm_yoy_min: 25
+  r3_max_slowdown_pp: 10          # avg YoY of last 2Q vs previous 2Q may not drop more than this
+  r4_max_down_quarters: 1         # in the last 8
+  r5_leverage_margin_pp: 0        # EBITDA (or PAT) growth must beat revenue growth by more than this
+  # B. Market & demand
+  r6_industry_growth_min: 12
+  r6_min_sector_peers: 5
+  r7_share_gain_min_pp: 0
+  r8_order_book_min_x: 2.0
+  r8_nrr_min: 110
+  r10_runway_max_mcap_to_tam: 0.10   # judgement field from manual_inputs.yaml
+  # C. Quality
+  r11_gm_drop_max_pp: 2           # gross margin may slip at most this vs a year ago
+  r13_roce_min: 15
+  r14_rule_of_40: 40
+  r14_min_runway_months: 24
+  r14_shrinking_quarters: 4
+  r15_ocf_pat_min: 0.7
+  r16_wc_gap_max_pp: 15           # receivables/inventory growth may exceed revenue growth by at most this
+  # D. Balance sheet & dilution
+  r17_de_good: 0.5
+  r17_de_warn: 1.0
+  r18_icr_min: 5
+  r19_dilution_max: 5
+  # E. Management & smart money
+  r20_promoter_min_in: 40
+  r20_insider_min_us: 5           # % of shares held by insiders (from Form 4 holdings, approximate)
+  r21_heavy_sell_pct_mcap: 0.5    # net insider selling above this % of market cap in 12 months = FAIL
+  r22_rising_quarters: 2
+  r23_max_equity_raises_12m: 1
+  # F. Valuation
+  r24_peg_good: 1.5
+  r24_peg_warn: 2.5
+  r25_ev_sales_vs_peer_max: 1.5   # loss-makers: EV/Sales may be at most this × sector median
+  r26_range_top_pct: 90           # P/S percentile within its own 3-5 yr range above this = FAIL
+  # G. Price strength
+  r27_rs_top_pct: 30
+  r28_max_above_200dma: 60
+
+hard_filters:
+  max_debt_equity: 2.0            # non-financials
+  max_share_growth: 15
+  min_history_years: 3
+  auditor_resignation_months: 12
+
+# Within-category rule points (max). WARN = half points, FAIL = 0, N/A = left out.
+rule_points:
+  r1: 30
+  r2: 25
+  r3: 15
+  r4: 15
+  r5: 15
+  r6: 25
+  r7: 30
+  r8: 30
+  r9: 5
+  r10: 10
+  r11: 20
+  r12: 15
+  r13: 25
+  r14: 25
+  r15: 25
+  r16: 15
+  r17: 40
+  r18: 30
+  r19: 30
+  r20: 30
+  r21: 25
+  r22: 25
+  r23: 20
+  r24: 40
+  r25: 30
+  r26: 30
+  r27: 50
+  r28: 50
+
+categories:
+  growth:     {label: Growth,         weight: 30, rules: [r1, r2, r3, r4, r5]}
+  demand:     {label: Demand,         weight: 20, rules: [r6, r7, r8, r9, r10]}
+  quality:    {label: Quality,        weight: 20, rules: [r11, r12, r13, r14, r15, r16]}
+  balance:    {label: BS,             weight: 10, rules: [r17, r18, r19]}
+  management: {label: Mgmt,           weight: 10, rules: [r20, r21, r22, r23]}
+  valuation:  {label: Val,            weight: 5,  rules: [r24, r25, r26]}
+  momentum:   {label: Mom,            weight: 5,  rules: [r27, r28]}
+
+alert:
+  # OFF until the point-in-time walk-forward test shows the alert group beats the equal-weighted universe average
+  # out of sample (user decision 2026-12-15). Scans, /growth commands and the backtest still run.
+  enabled: false
+  overall_min: 80
+  growth_min: 85
+  demand_min: 75
+  quality_min: 70
+  coverage_min: 0.60              # each gate category needs >= 60% of its rules with real data
+  gate_categories: [growth, demand, quality]
+  confidence_allowed: [High, Medium]
+  confidence_high: 0.85           # share of all rules with real data
+  confidence_medium: 0.65
+  # A quarter-on-quarter revenue jump >= this % in the last 4 quarters (acquisition, one huge order, filing error)
+  # blocks the alert until confirmed in manual_inputs.yaml: step_verified: {as_of: YYYY-MM-DD, note: "organic"}
+  step_jump_max_pct: 50
+  # automatic check of the company's NSE announcements before asking: acquisition/merger in
+  # [quarter end - 365 d, quarter end + 75 d] -> blocked (inorganic, even with step_verified);
+  # only order wins in [quarter end - 540 d, ...] -> "likely organic, needs your OK"; nothing -> unclear, ask
+  step_acq_lookback_days: 365
+  step_order_lookback_days: 540
+  step_after_days: 75
+  step_pdf_max: 25                # announcements without text (press releases ...): PDFs read per company per check
+
+# Data-definition checks (growth/validate.py): run on every fetch and analysis; "block" stops the alert
+data_checks:
+  additivity_tol_pct: 2.0         # quarter + previous cumulative vs cumulative (same basis)
+  unit_jump_x: 20                 # quarter revenue 20x above/below the previous one = unit mix-up
+  restated_warn_pct: 10           # later filing changed revenue by >= 10% -> warning
+  restated_block_pct: 25          # >= 25% -> blocks the alert until confirmed
+  window_quarters: 8
+
+# ---------------------------------------------------------------------------
+# Sectors. India: NSE index "Industry" names. US: SIC ranges -> sector.
+# demand: which demand proof applies (rule 8). tailwind: structural tag for rule 9 (small weight).
+# financial: D/E rules are skipped (sector-adjusted).
+# ---------------------------------------------------------------------------
+sectors:
+  "Capital Goods":              {demand: order_book, tailwind: "PLI / defence indigenisation / infra"}
+  "Construction":               {demand: order_book, tailwind: "infra capex"}
+  "Power":                      {demand: order_book, tailwind: "energy transition"}
+  "Information Technology":     {demand: saas, tailwind: "AI / digital"}
+  "Healthcare":                 {demand: none, tailwind: "healthcare"}
+  "Consumer Durables":          {demand: consumer, tailwind: "PLI / EMS"}
+  "Fast Moving Consumer Goods": {demand: consumer}
+  "Consumer Services":          {demand: consumer, tailwind: "digital consumption"}
+  "Financial Services":         {demand: none, financial: true, tailwind: "digital payments / financialisation"}
+  "Automobile and Auto Components": {demand: consumer, tailwind: "EV / PLI"}
+  "Chemicals":                  {demand: none, tailwind: "China+1 / PLI"}
+  "Telecommunication":          {demand: none, tailwind: "digital"}
+  "Services":                   {demand: none}
+  "Realty":                     {demand: none}
+  "Metals & Mining":            {demand: none}
+  "Oil Gas & Consumable Fuels": {demand: none}
+  "Textiles":                   {demand: consumer, tailwind: "PLI"}
+  "Media Entertainment & Publication": {demand: consumer}
+  "Construction Materials":     {demand: none, tailwind: "infra capex"}
+  "Forest Materials":           {demand: none}
+  "Diversified":                {demand: none}
+  "Utilities":                  {demand: none}
+  # US (from SIC)
+  "Software & IT Services":     {demand: saas, tailwind: "AI / cloud"}
+  "Semiconductors & Hardware":  {demand: none, tailwind: "AI / semis"}
+  "Biotech & Pharma":           {demand: none, tailwind: "healthcare"}
+  "Medical Devices & Services": {demand: none, tailwind: "healthcare"}
+  "Banks & Financials":         {demand: none, financial: true, tailwind: "digital payments"}
+  "Industrials":                {demand: order_book}
+  "Aerospace & Defense":        {demand: order_book, tailwind: "defence"}
+  "Energy":                     {demand: none, tailwind: "energy transition"}
+  "Consumer":                   {demand: consumer}
+  "Retail":                     {demand: consumer}
+  "Communication & Media":      {demand: none}
+  "Real Estate":                {demand: none}
+  "Materials":                  {demand: none}
+  "Transportation":             {demand: none}
+  "Other":                      {demand: none}
+
+us_sic_sectors:                 # [from, to, sector] — first match wins
+  - [7370, 7379, "Software & IT Services"]
+  - [3570, 3579, "Semiconductors & Hardware"]
+  - [3660, 3699, "Semiconductors & Hardware"]
+  - [3812, 3812, "Aerospace & Defense"]
+  - [3720, 3729, "Aerospace & Defense"]
+  - [2830, 2836, "Biotech & Pharma"]
+  - [8730, 8739, "Biotech & Pharma"]
+  - [3840, 3851, "Medical Devices & Services"]
+  - [8000, 8099, "Medical Devices & Services"]
+  - [6000, 6799, "Banks & Financials"]
+  - [1300, 1399, "Energy"]
+  - [2900, 2999, "Energy"]
+  - [4900, 4999, "Energy"]
+  - [4800, 4899, "Communication & Media"]
+  - [2700, 2799, "Communication & Media"]
+  - [5200, 5999, "Retail"]
+  - [2000, 2399, "Consumer"]
+  - [2500, 2599, "Consumer"]
+  - [3630, 3659, "Consumer"]
+  - [5000, 5199, "Industrials"]
+  - [3400, 3569, "Industrials"]
+  - [3580, 3629, "Industrials"]
+  - [3700, 3719, "Industrials"]
+  - [3730, 3811, "Industrials"]
+  - [3813, 3839, "Industrials"]
+  - [1500, 1799, "Industrials"]
+  - [4000, 4799, "Transportation"]
+  - [6500, 6553, "Real Estate"]
+  - [1000, 1299, "Materials"]
+  - [1400, 1499, "Materials"]
+  - [2400, 2699, "Materials"]
+  - [2800, 2829, "Materials"]
+  - [2837, 2899, "Materials"]
+  - [3000, 3399, "Materials"]
+  - [7000, 8999, "Consumer"]
+
+# ---------------------------------------------------------------------------
+# Data sources (robots.txt checked before every new host; blocks are never bypassed)
+# ---------------------------------------------------------------------------
+sources:
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
+  timeout_seconds: 30
+  retries: 3
+  backoff_seconds: 4
+  min_interval_seconds: 1.0       # default per host
+  host_min_interval:              # seconds between requests, per host
+    data.sec.gov: 0.2             # SEC allows 10 req/s; we use at most 5
+    www.sec.gov: 0.2
+    api.massive.com: 12.5         # Massive Stocks Basic: assume 5 calls/min (no limit headers are returned)
+    www.nseindia.com: 1.0
+    nsearchives.nseindia.com: 0.7
+    nsearchives.nseindia.in: 0.7
+    archives.nseindia.com: 0.7
+  rate_limit_backoff_seconds: [60, 120, 240]   # on HTTP 429 (logged with the observed Retry-After)
+  max_body_mb: 40                 # SEC companyfacts above this are skipped (memory guard) and logged
+  cache_ttl_seconds:
+    nse_list: 86400
+    nse_api: 43200
+    filings: 0                    # parsed once and stored as compact facts; the raw file is not kept
+    sec_meta: 86400
+    massive: 0
+  nse:
+    home: "https://www.nseindia.com/"
+    equity_list: "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+    sector_lists:
+      - "https://nsearchives.nseindia.com/content/indices/ind_niftytotalmarket_list.csv"
+      - "https://nsearchives.nseindia.com/content/indices/ind_niftymicrocap250_list.csv"
+    bhav_new: "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
+    bhav_old: "https://archives.nseindia.com/content/historical/EQUITIES/{yyyy}/{MON}/cm{dd}{MON}{yyyy}bhav.csv.zip"
+    bhav_new_from: "2024-07-08"
+    index_close: "https://nsearchives.nseindia.com/content/indices/ind_close_all_{dmy}.csv"
+    index_name: "Nifty 500"
+    results_legacy: "https://www.nseindia.com/api/corporates-financial-results?index=equities&symbol={sym}&period=Quarterly"
+    results_integrated: "https://www.nseindia.com/api/integrated-filing-results?index=equities&symbol={sym}&type=Integrated%20Filing-%20Financials&size=100"   # default page = 20 rows (older quarters cut off)
+    shareholding: "https://www.nseindia.com/api/corporate-share-holdings-master?index=equities&symbol={sym}"
+    pledge: "https://www.nseindia.com/api/corporate-pledgedata?index=equities&symbol={sym}"
+    announcements: "https://www.nseindia.com/api/corporate-announcements?index=equities&symbol={sym}"
+    asm: "https://www.nseindia.com/api/reportASM"
+    gsm: "https://www.nseindia.com/api/reportGSM"
+    max_pdf_mb: 12
+  sec:
+    tickers: "https://www.sec.gov/files/company_tickers_exchange.json"
+    submissions: "https://data.sec.gov/submissions/CIK{cik:010d}.json"
+    companyfacts: "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
+    archives: "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}"
+  massive:
+    grouped: "https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/{day}?adjusted=true"
+    index_proxy: SPY              # S&P 500 proxy (ETF) — indices are not in Stocks Basic
+    history_years: 2              # free tier
+
+# ---------------------------------------------------------------------------
+# Schedule & limits (Oracle VM: ~430 MB free RAM). The night job takes /tmp/jobs.lock (never overlaps gold/PE/IPO).
+# ---------------------------------------------------------------------------
+schedule:
+  night_stop_ist: "08:15"         # hard stop before the 08:45 IPO run
+  failure_alert_max_per_day: 1
+limits:
+  night_seconds: 13500
+  memory_soft_mb: 250             # stop the current batch (checkpoint) above this peak RSS
+  batch_size: 25                  # companies per checkpoint
+  finalist_growth_min: 70         # growth score from which a company gets the costly checks (shareholding XBRL,
+                                  # announcements, order-book PDF, Form 4, 10-K going-concern text)
+  recheck_days: 3                 # re-check each company's filing list every N days (new results are picked up)
+  out_of_range_recheck_days: 30
+  enrich_days: 7
+  history_quarters: 36            # 9 years: NSE XBRL starts ~2018 (backtest from 2019 needs 4-8 quarters before)
+  price_backfill_days_in: 3100    # ~8.5 years of NSE bhavcopies (valuation range + backtest from 2019)
+  price_backfill_days_us: 520     # Massive free tier: 2 years
+  form4_lookback_days: 365
+  pdf_per_night: 40               # order-book PDF extraction budget
+
+# ---------------------------------------------------------------------------
+# Backtest (point-in-time, filing dates only). Results only PROPOSE weights/thresholds; /growth approve applies.
+# ---------------------------------------------------------------------------
+backtest:
+  start_year_in: 2017
+  start_year_us: 2024             # Massive free tier: 2 years of prices -> US horizons: 1 yr only
+  rebalance_months: [2, 5, 8, 11] # as-of dates: last day of these months (after results season)
+  horizons_in: [1, 3, 5]
+  horizons_us: [1]
+  score_bands: [[80, 85], [85, 90], [90, 101]]
+  min_n: 10
+  alert_horizon_in: 3
+  alert_horizon_us: 1
+
+tracker:
+  horizons_months: [3, 6, 12, 36]

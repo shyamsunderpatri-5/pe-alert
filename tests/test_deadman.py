@@ -138,3 +138,49 @@ def test_failed_ping_never_breaks_the_job(tmp_path):
     env, log = _sandbox(tmp_path, "k3y")
     _exe(Path(env["PATH"].split(":")[0]) / "curl", "exit 7\n")      # network down
     assert _run(env, "gold").returncode == 0
+
+
+@needs_shell
+def test_growth_backtest_skips_other_sundays_with_success_ping(tmp_path):
+    env, log = _sandbox(tmp_path, "k3y", py_exit=5)
+    _exe(Path(env["PATH"].split(":")[0]) / "date", 'case "$1" in +%d) echo 15;; *) /bin/date "$@";; esac\n')
+    r = _run(env, "growth-backtest")
+    assert r.returncode == 0 and log.read_text().split() == ["https://hc-ping.com/k3y/growth-backtest/0"]
+
+
+@needs_shell
+def test_growth_backtest_runs_first_sunday(tmp_path):
+    env, log = _sandbox(tmp_path, "k3y", py_exit=0)
+    _exe(Path(env["PATH"].split(":")[0]) / "date", 'case "$1" in +%d) echo 03;; *) /bin/date "$@";; esac\n')
+    assert _run(env, "growth-backtest").returncode == 0
+    assert sorted(log.read_text().split()) == ["https://hc-ping.com/k3y/growth-backtest/0",
+                                               "https://hc-ping.com/k3y/growth-backtest/start"]
+
+
+@needs_shell
+def test_growth_scan_paused_with_success_ping_while_backtest_fill_runs(tmp_path):
+    env, log = _sandbox(tmp_path, "k3y", py_exit=5)            # the job itself would fail: it must not run
+    pit = tmp_path / "pit-data"
+    pit.mkdir()
+    env["PIT_DATA"] = str(pit)
+    r = _run(env, "growth")
+    assert r.returncode == 0 and log.read_text().split() == ["https://hc-ping.com/k3y/growth/0"]
+    assert "paused" in (Path(env["HOME"]) / "data" / "logs" / "growth.log").read_text()
+    _exe(Path(env["PATH"].split(":")[0]) / "date", 'case "$1" in +%d) echo 03;; *) /bin/date "$@";; esac\n')
+    log.unlink()
+    assert _run(env, "growth-backtest").returncode == 0              # first Sunday, but fill still running
+    assert log.read_text().split() == ["https://hc-ping.com/k3y/growth-backtest/0"]
+
+
+@needs_shell
+def test_growth_scan_runs_when_fill_done_or_absent(tmp_path):
+    env, log = _sandbox(tmp_path, "k3y", py_exit=0)
+    pit = tmp_path / "pit-data"
+    pit.mkdir()
+    (pit / "DONE").write_text("pool complete\n")
+    env["PIT_DATA"] = str(pit)
+    assert _run(env, "growth").returncode == 0
+    assert sorted(log.read_text().split()) == ["https://hc-ping.com/k3y/growth/0", "https://hc-ping.com/k3y/growth/start"]
+    log.unlink()
+    env["PIT_DATA"] = str(tmp_path / "none")
+    assert _run(env, "growth").returncode == 0 and "growth/start" in log.read_text()
