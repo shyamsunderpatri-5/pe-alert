@@ -197,6 +197,8 @@ prediction:
   qib_buckets: [0, 2, 10, 50, 100000]
   gmp_buckets: [-1000, 0, 5, 15, 30, 1000]
 
+# Agreed rule (decided in advance, no in-the-moment calls). Backtest 2024-2026, 326 mainboard IPOs: mean +15.9%,
+# median +8.2%; holding to the close when above issue adds ~1 pt on average but losses rise from 21% to 26% of IPOs.
 exit_plan:
-  above_issue: "If it opens above issue price: sell at least half at open; trail a stop-loss at the issue price for the rest."
-  below_issue: "If it opens below issue price: exit if it falls 5% below the opening price; don't average down."
+  above_issue: "Opens above the issue price: sell all at the open."
+  below_issue: "Opens at or below the issue price: exit by the close the same day; don't hold on or average down."

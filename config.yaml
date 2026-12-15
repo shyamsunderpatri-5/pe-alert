@@ -6,6 +6,8 @@ baseline:
 
 trigger:
   margin_pct: 7.0         # 7.0% margin of safety: alerts fire only when PE is at least 7% below median
+  exit_below_pct: 5       # hysteresis: after a buy alert PE leaves the zone only when < 5% below median; a new
+                          # entry alert needs that first (7.1 -> 6.9 -> 7.1 = one alert)
 
 alerts:
   # A message ONLY when PE reaches a buy level (src/zones.py): 7 / 9 / 11 / 13 / 15% below median, with the invest %.

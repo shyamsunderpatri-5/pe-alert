@@ -7,6 +7,9 @@ with the invest % for that level. Nothing else: no "zone ended", reminders, new-
 
 Falling back to a shallower level sends nothing, and a level already alerted does not alert again until PE has
 left the buy zone (leaving is silent). Each NSE date is evaluated once.
+
+Hysteresis: once in the zone, PE only LEAVES it when the discount falls below `exit_below_pct` (config
+trigger.exit_below_pct, default 5), not when it dips under the 7% entry level. 7.1 -> 6.9 -> 7.1 sends one alert.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from datetime import date
 import pool as pe_pool
 
 BUY_EVENTS = ("enter", "stronger")
+EXIT_BELOW_PCT = 5.0
 
 
 def ladder_step(discount_pct: float) -> float | None:
@@ -26,17 +30,21 @@ def ladder_step(discount_pct: float) -> float | None:
     return None
 
 
-def decide(state: dict, as_of: date, discount_pct: float) -> tuple[str | None, dict]:
+def decide(state: dict, as_of: date, discount_pct: float,
+           exit_below_pct: float = EXIT_BELOW_PCT) -> tuple[str | None, dict]:
     """Returns (event or None, new state). Pure: the caller saves the state after delivering.
-    'exit' is returned when PE leaves the zone (state only — no message)."""
+    'exit' is returned when PE leaves the zone (state only — no message): discount below exit_below_pct."""
     st = dict(state)
     if st.get("last_eval_as_of") == as_of.isoformat():   # same NSE close again (re-run, holiday): nothing new
         return None, st
+    exit_below = min(float(exit_below_pct), pe_pool.LADDER[-1][0])   # never above the first buy level
     step = ladder_step(discount_pct)
     prev = st.get("zone_step")
     alerted = st.get("zone_alert_step")
     ev = None
-    if step is None:
+    if prev is not None and step is None and discount_pct >= exit_below - 1e-9:
+        pass                                             # between exit and entry level: still in the zone, silent
+    elif step is None:
         if prev is not None:
             ev = "exit"
             for k in ("zone_step", "zone_since", "zone_alert_step", "zone_alert_date", "zone_alert_prev_step"):
