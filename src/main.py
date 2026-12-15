@@ -187,7 +187,8 @@ def main() -> None:
 
         # 3. A message ONLY when PE reaches a buy level (7/9/11/13/15% below median), with the invest %
         prev = load_state()
-        event, new_state = zones.decide(prev, result.as_of, result.exact_discount())
+        event, new_state = zones.decide(prev, result.as_of, result.exact_discount(),
+                                        float(cfg.get("trigger", {}).get("exit_below_pct", zones.EXIT_BELOW_PCT)))
         if cli_args.force and event not in zones.BUY_EVENTS and result.triggered:
             event = "forced"
         new_state.update(last_pe=result.current_pe, last_pe_as_of=str(result.as_of),

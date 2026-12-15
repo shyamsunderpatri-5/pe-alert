@@ -96,7 +96,8 @@ def test_other_message_kinds():
     allot = messages.allotment_day(a)
     assert "https://ipostatus.kfintech.com/" in allot
     pre = messages.listing_preopen(a, C["exit_plan"])
-    assert "Exit plan" in pre and "stop-loss" in pre
+    assert "Exit plan" in pre and "sell all at the open" in pre and "exit by the close the same day" in pre
+    assert "stop-loss" not in pre and "half" not in pre
     res = messages.listing_result("Good Industries", 200, {"open": 240.0, "close": 251.5},
                                   {"base": 245, "low": 224, "high": 270, "verdict": "STRONG APPLY"})
     assert "+20.0%" in res and "inside range" in res
