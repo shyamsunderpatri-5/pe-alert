@@ -328,8 +328,8 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
     except FetchError:
         pass
     facts["status"] = "full" if all(r["id"] in set(facts["parsed"]) for r in chosen) else "partial"
-    from . import validate
-    facts["checks"] = validate.run(pit.view(facts, None), cfg)  # every fetch: logged + stored
+    from . import pit as pit_view, validate  # (`pit` is this function's flag)
+    facts["checks"] = validate.run(pit_view.view(facts, None), cfg)  # every fetch: logged + stored
     if validate.blocking(facts["checks"]):
         logger.info("data checks %s: %s", sym, validate.summary(validate.blocking(facts["checks"])))
     if pit:

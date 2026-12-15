@@ -123,3 +123,38 @@ def test_walk_forward_does_not_see_test_period():
     ba.add_universe_excess(rows, [1])
     wf = ba.walk_forward(rows, CFG)
     assert max(wf["weights"], key=wf["weights"].get) == "growth" and wf["passes"] is False
+
+
+# -- refresh_in: live (stage-1 market-cap stop) vs point-in-time fill (no stop) ------------------------------------
+class _FakeFetcher:
+    def __init__(self, xml):
+        self.xml, self.calls = xml, []
+
+    def get(self, url, src, kind, as_json=False):
+        self.calls.append(url)
+        return [] if as_json else self.xml
+
+
+def _index(n=3):
+    ends = ["2026-09-30", "2026-06-30", "2026-03-31"][:n]
+    return [{"end": e, "basis": "consolidated", "filed": e, "xbrl": f"https://x/{e}.xml", "id": f"I{e}",
+             "revision": False} for e in ends]
+
+
+def test_refresh_live_stops_out_of_range_but_pit_fill_does_not(monkeypatch):
+    from datetime import date as _date
+    from growth import pipeline
+    from growth.sources import nse
+    from test_growth_sources import INTEGRATED
+    monkeypatch.setattr(nse, "results_index", lambda f, cfg, sym: _index())
+    store.append_prices("IN", _date(2026, 12, 14), {"TINY": (1.0, 5e7)})   # 5 cr shares x Rs 1 = tiny m-cap
+    comp = {"symbol": "TINY", "name": "Tiny Ltd", "isin": "INE0", "listed": None}
+    budget = pipeline.Budget(600, 10000)
+    f = _FakeFetcher(INTEGRATED)
+    live = pipeline.refresh_in(f, CFG, comp, None, _date(2026, 12, 15), budget)
+    assert live["status"] == "out_of_range" and len(live["parsed"]) == 1
+    f2 = _FakeFetcher(INTEGRATED)
+    filled = pipeline.refresh_in(f2, CFG, comp, None, _date(2026, 12, 15), budget, pit=True)
+    assert filled["status"] == "full" and filled["pit_filled"] is True and len(filled["parsed"]) == 3
+    assert isinstance(filled["checks"], list)   # data checks ran on the fetch
+    assert sum(1 for u in f2.calls if u.endswith(".xml")) == 2   # the first filing was not fetched again
