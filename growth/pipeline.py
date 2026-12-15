@@ -235,6 +235,12 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
                   "sector": sector, "exchange": "NSE"})
     idx = nse.results_index(f, cfg, sym)
     chosen = nse.choose_filings(idx, cfg["limits"]["history_quarters"])
+    if facts.get("parser", 1) < nse.PARSER_VERSION:
+        # filings an older parser read as empty are fetched again (only those: raw files are not kept)
+        got = {p.get("src") for p in facts["periods"]}
+        empty = {r["id"] for r in chosen if r["xbrl"][-60:] not in got}
+        facts["parsed"] = [i for i in facts["parsed"] if i not in empty]
+        facts["parser"] = nse.PARSER_VERSION
     parsed = set(facts["parsed"])
     todo = [r for r in chosen if r["id"] not in parsed]
     # stage 1 (cheap): the latest filing gives the share count -> market cap; out of range -> stop here

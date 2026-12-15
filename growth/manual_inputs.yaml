@@ -12,5 +12,7 @@
 #     tam: {value_usd_bn: 40, as_of: 2026-11-05, source: "judgement: company investor day"}
 #   EFGH:
 #     consumer: {volume_growth: 9, as_of: 2026-11-01, source: "earnings call"}
+#   step_verified: {as_of: 2026-12-15, note: "Q3 jump = organic order execution (checked results PDF)"}
+#     -> allows an alert despite a >= 50% one-quarter revenue jump (acquisitions are NOT organic: leave it out)
 IN: {}
 US: {}

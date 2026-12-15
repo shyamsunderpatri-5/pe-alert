@@ -70,6 +70,10 @@ def qualify(a: dict, cfg: dict) -> tuple[bool, list[str]]:
         why.append(f"{len(a['red_flags'])} red flag(s)")
     if a["confidence"] not in A["confidence_allowed"]:
         why.append(f"confidence {a['confidence']}")
+    m, lim = a.get("metrics") or {}, A.get("step_jump_max_pct")
+    if lim is not None and (m.get("step_jump") or 0) >= lim and not a.get("step_verified"):
+        why.append(f"revenue step change +{m['step_jump']:.0f}% in one quarter ({m.get('step_quarter')}): acquisition, "
+                   f"one-off order or filing error? Confirm in manual_inputs.yaml (step_verified) to allow an alert")
     return (not why), why
 
 
@@ -92,6 +96,7 @@ def analyze(view: dict, prices: list, index_prices: list, info: dict, ctx: dict,
         "hard_failed": failed, "hard_unknown": unknown, "red_flags": info["red_flags"],
         "risks": info.get("risks") or [],
     }
+    a["step_verified"] = bool(manual) and rl._manual_ok((manual or {}).get("step_verified"), as_of.isoformat())
     a["confidence"], a["data_share"] = confidence(results, cats, unknown, cfg)
     a["qualified"], a["not_qualified_because"] = qualify(a, cfg)
     return a

@@ -135,6 +135,9 @@ alert:
   confidence_allowed: [High, Medium]
   confidence_high: 0.85           # share of all rules with real data
   confidence_medium: 0.65
+  # A quarter-on-quarter revenue jump >= this % in the last 4 quarters (acquisition, one huge order, filing error)
+  # blocks the alert until confirmed in manual_inputs.yaml: step_verified: {as_of: YYYY-MM-DD, note: "organic"}
+  step_jump_max_pct: 50
 
 # ---------------------------------------------------------------------------
 # Sectors. India: NSE index "Industry" names. US: SIC ranges -> sector.
@@ -287,8 +290,8 @@ limits:
   recheck_days: 3                 # re-check each company's filing list every N days (new results are picked up)
   out_of_range_recheck_days: 30
   enrich_days: 7
-  history_quarters: 16
-  price_backfill_days_in: 1300    # ~5 years of NSE bhavcopies (valuation range + backtest)
+  history_quarters: 36            # 9 years: NSE XBRL starts ~2018 (backtest from 2019 needs 4-8 quarters before)
+  price_backfill_days_in: 3100    # ~8.5 years of NSE bhavcopies (valuation range + backtest from 2019)
   price_backfill_days_us: 520     # Massive free tier: 2 years
   form4_lookback_days: 365
   pdf_per_night: 40               # order-book PDF extraction budget

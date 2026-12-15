@@ -140,6 +140,15 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
             m["cagr3"] = ((m["revenue_ttm"] / t3) ** (1 / 3) - 1) * 100
             m["cagr3_basis"] = "TTM vs 3 yrs earlier"
 
+    # one-quarter step change (acquisition, a single huge order, or a filing error): the alert waits for a manual OK
+    m["step_jump"], m["step_quarter"] = None, None
+    last5 = [q for q in qs if q.get("revenue")][-5:]
+    for a, b in zip(last5, last5[1:]):
+        if a["revenue"] > 0:
+            g = (b["revenue"] / a["revenue"] - 1) * 100
+            if m["step_jump"] is None or g > m["step_jump"]:
+                m["step_jump"], m["step_quarter"] = round(g, 1), b["end"]
+
     yoy = _yoy_series(qs, "revenue", 8)
     m["yoy_q"] = [round(g, 1) for _e, g in yoy]
     m["down_quarters"] = sum(1 for g in m["yoy_q"] if g < 0) if len(m["yoy_q"]) >= 6 else None

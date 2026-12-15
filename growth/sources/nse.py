@@ -132,6 +132,11 @@ def fetch_day(f: GrowthFetcher, cfg: dict, d: date) -> tuple[dict | None, float 
 
 
 # -- XBRL (results) ----------------------------------------------------------------------------------------------------
+PARSER_VERSION = 2  # 2: legacy files with undefined standard contexts (before ~2022) now parse
+
+# Legacy NSE files (before ~2022) reference the standard contexts (OneD = the quarter, FourD = year to date,
+# OneI = balance-sheet date ...) without defining them; their dates are only in the reporting-period tags.
+_STD_CTX = re.compile(r"^(One|Two|Three|Four|Five|Six)(D|I)$")
 _CTX = re.compile(r"<xbrli:context id=\"([^\"]+)\">(.*?)</xbrli:context>", re.S)
 _FACT = re.compile(r"<(in-bse-fin|in-capmkt):(\w+)\b([^>]*?)(?:/>|>([^<]*)</)", re.S)
 _CREF = re.compile(r"contextRef=\"([^\"]+)\"")
@@ -155,11 +160,19 @@ def parse_results_xbrl(x: str, filed: str, basis: str, url: str = "") -> dict:
     vals: dict[str, dict[str, str]] = {}  # context -> tag -> raw value
     for _pfx, tag, attrs, v in _FACT.findall(x):
         cm = _CREF.search(attrs)
-        c = ctx.get(cm.group(1)) if cm else None
         cref = cm.group(1) if cm else None
+        c = ctx.get(cref) if cref else None
+        if c is None and cref and _STD_CTX.match(cref):  # undefined standard context (legacy files)
+            c = ctx[cref] = {"dim": False, "start": None, "end": None, "instant": None, "synthetic": True}
         if not c or c["dim"] or v is None:
             continue
         vals.setdefault(cref, {}).setdefault(tag, v.strip())
+    # synthetic instant contexts (OneI ...) take the end date of the matching duration context (OneD ...)
+    for cref, c in ctx.items():
+        if c.get("synthetic") and cref.endswith("I"):
+            dd = vals.get(cref[:-1] + "D") or next((d for k, d in vals.items() if k.endswith("D")), {})
+            end = _date(dd.get("DateOfEndOfReportingPeriod"))
+            c["instant"] = end.isoformat() if end else None
     periods, balance, events = [], [], []
 
     def n(d: dict, *tags):
@@ -181,7 +194,7 @@ def parse_results_xbrl(x: str, filed: str, basis: str, url: str = "") -> dict:
         # legacy NSE files declare the same dates on every duration context; the reporting-period tags inside
         # each context carry the true period (e.g. 9-month YTD in a Q3 filing)
         ds, de = _date(d.get("DateOfStartOfReportingPeriod")), _date(d.get("DateOfEndOfReportingPeriod"))
-        if c["start"] and ds and de:
+        if (c["start"] or (c.get("synthetic") and not c["instant"])) and ds and de:
             c["start"], c["end"] = ds.isoformat(), de.isoformat()
         if c["start"] and c["end"]:
             days = (date.fromisoformat(c["end"]) - date.fromisoformat(c["start"])).days + 1
@@ -277,10 +290,14 @@ def choose_filings(idx: list[dict], quarters: int) -> list[dict]:
     latest_end = idx[0]["end"]
     basis = "consolidated" if any(r["end"] == latest_end and r["basis"] == "consolidated" for r in idx) else "standalone"
     ends = sorted({r["end"] for r in idx}, reverse=True)[:quarters]
+    # basis switch in the last 8 quarters (e.g. a first subsidiary): keep both bases there, so growth can be
+    # measured on one basis (pit.one_basis picks it)
+    recent = ends[:8]
+    switched = not all(any(r["end"] == e and r["basis"] == basis for r in idx) for e in recent)
     out = []
     for e in ends:
         rows = [r for r in idx if r["end"] == e]
-        pick = [r for r in rows if r["basis"] == basis] or rows
+        pick = rows if (switched and e in recent) else ([r for r in rows if r["basis"] == basis] or rows)
         out.extend(pick)
     return out
 

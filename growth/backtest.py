@@ -47,9 +47,11 @@ def _fwd(mkt: str, sym: str, d: date, years: int) -> dict | None:
         return None
     d1 = d + timedelta(days=round(365.25 * years))
     p1, i1 = _close_on(px, d1), _close_on(ix, d1)
+    if i1 is None:
+        return None  # the horizon is beyond our price data: no result yet (NOT "stopped trading")
     ended = False
-    if p1 is None and px and px[-1][0] < d1.isoformat() and px[-1][0] > d.isoformat():
-        p1, ended = px[-1][1], True  # stopped trading before the horizon: last traded price (survivorship)
+    if p1 is None and px and d.isoformat() < px[-1][0] < d1.isoformat():
+        p1, ended = px[-1][1], True  # stopped trading while the index went on: last traded price (survivorship)
         i1 = _close_on(ix, date.fromisoformat(px[-1][0]))
     if p1 is None or i1 is None:
         return None
