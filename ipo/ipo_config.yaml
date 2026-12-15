@@ -133,7 +133,7 @@ rules:
   retail_x: {good: 5, weak: 1, hype_retail: 10, hype_qib_below: 5}
   total_x: {strong: 50, good: 10, weak: 2}
   gmp_pct: {strong: 30, good: 15, weak: 5}
-  gmp_trend: {days: 5, rising_pct: 10, falling_pct: -10, falling_sharp_pct: -30}
+  gmp_trend: {days: 5, rising_pct: 10, falling_pct: -10, falling_sharp_pct: -30, off_peak_pct: 15}   # latest > 15% below the 5-day peak = "falling from peak"
   haircut_gmp_pct: {pass_min: 15, warn_min: 5}
   gmp_disagree_pp: 3.0               # sources more than 3 GMP-% points apart -> lower confidence
   market: {vix_calm: 16, vix_stress: 20, smallcap_30d_fail: -5}

@@ -434,6 +434,21 @@ def load_verdict_stats() -> dict:
         return {}
 
 
+def stats_for(verdict: str, cfg: dict, today: date, max_age_days: int = 7) -> dict | None:
+    """The bucket stats for an alert. Built from the stored backtest dataset right here when the saved file is
+    missing, older than max_age_days or lacks the bucket (it used to be built only by the night job, so the first
+    APPLY alert after a deploy said 'not available yet')."""
+    vs = load_verdict_stats()
+    built = vs.get("built") or ""
+    fresh = built and (today - date.fromisoformat(built)).days <= max_age_days
+    if not fresh or verdict not in vs:
+        try:
+            vs = refresh_verdict_stats(cfg, today) or vs
+        except Exception as exc:  # never block an alert on the backtest
+            logger.warning("verdict backtest could not be built: %s", exc)
+    return vs.get(verdict)
+
+
 def refresh_verdict_stats(cfg: dict, today: date) -> dict | None:
     """Rebuild the bucket stats from the stored backtest dataset (cheap; run nightly)."""
     p = data_path("backtest_dataset.json")

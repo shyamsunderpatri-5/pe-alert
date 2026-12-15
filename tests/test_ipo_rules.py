@@ -259,3 +259,22 @@ def test_calibrated_haircut_never_below_floor():
     c2 = {**C, "_calibration": {"haircut": {"base": 0.10, "low": 0.42, "high": -0.19, "n": 197}}}
     h = rules.haircut(c2)
     assert h["base"] == 0.25 and h["low"] == 0.42 and h["calibrated"]
+
+
+def test_gmp_falling_from_5_day_peak_is_not_rising():
+    # 40 -> 120 peak -> 90 now: +125% vs the window start, but 25% below the peak
+    spike = healthy(gmp={"investorgain": {"value": 90, "pct": 20, "history": [
+        ["2026-12-10", 40], ["2026-12-11", 80], ["2026-12-12", 120], ["2026-12-13", 100], ["2026-12-14", 90]]}})
+    tr = rules.gmp_trend(spike, C)
+    assert tr["dir"] == "falling from peak" and tr["peak"] == 120 and tr["off_peak_pct"] == 25.0
+    r = rules.r25_trend(spike, C)
+    assert r.status == "WARN" and "peak ₹120" in r.detail
+    # 10% below the peak: still rising
+    near = healthy(gmp={"investorgain": {"value": 108, "pct": 20, "history": [
+        ["2026-12-10", 40], ["2026-12-12", 120], ["2026-12-14", 108]]}})
+    assert rules.gmp_trend(near, C)["dir"] == "rising"
+    # a peak older than the 5-day window does not count
+    old = healthy(gmp={"investorgain": {"value": 90, "pct": 20, "history": [
+        ["2026-12-01", 200], ["2026-12-09", 60], ["2026-12-10", 70], ["2026-12-11", 75], ["2026-12-12", 80],
+        ["2026-12-13", 85], ["2026-12-14", 90]]}})
+    assert rules.gmp_trend(old, C)["dir"] == "rising"

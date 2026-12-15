@@ -197,7 +197,7 @@ URGENT = ("final_verdict", "last_call")
 SEND_VERDICTS = {"STRONG APPLY": "strong_apply", "APPLY": "apply"}
 
 
-def handle_due(ipo: IPO, a: dict, kind: str, d: str, now: datetime, dry_run: bool) -> None:
+def handle_due(ipo: IPO, a: dict, kind: str, d: str, now: datetime, dry_run: bool, cfg: dict | None = None) -> None:
     """Telegram only for 🟢 STRONG APPLY or 🟢 APPLY at the 2:30 PM verdict, or at the 4:15 PM last call if it only
     reached that verdict then (APPLY at 2:30 PM that becomes STRONG at 4:15 PM sends the upgrade; never a downgrade).
     Everything else (new IPO, updates, closed, allotment, listing day, AVOID...) is recorded silently: predictions and
@@ -205,7 +205,7 @@ def handle_due(ipo: IPO, a: dict, kind: str, d: str, now: datetime, dry_run: boo
     v = a["verdict"]
     buy = v in SEND_VERDICTS
     if buy:  # backtest of this verdict bucket, with a 95% CI, shown in the alert
-        a = dict(a, verdict_backtest=backtest.load_verdict_stats().get(v))
+        a = dict(a, verdict_backtest=backtest.stats_for(v, cfg or load_config(), now.date()))
     sub = a.get("sub_note") or now.strftime("%H:%M")
     if kind == "final_verdict":
         if not dry_run:
@@ -288,7 +288,7 @@ def run(cfg: dict, now: datetime, dry_run: bool, force_weekly: bool = False) -> 
         idx = idx or _indexes(f, cfg)
         a = analyse(ipo, f, cfg, ctx, now, idx, with_rhp=False)  # also keeps /ipo list and /ipo <name> fresh
         for d in due:
-            handle_due(ipo, a, d.split(":")[0], d, now, dry_run)
+            handle_due(ipo, a, d.split(":")[0], d, now, dry_run, cfg)
     if not urgent:
         check_results(f, cfg, ctx, now, dry_run)   # records listing results for accuracy (no message)
     if f.failures:

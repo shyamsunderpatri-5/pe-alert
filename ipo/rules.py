@@ -518,7 +518,13 @@ def gmp_trend(ipo: IPO, c: dict) -> dict | None:
     t = c["rules"]["gmp_trend"]
     direction = ("falling sharply" if chg <= t["falling_sharp_pct"] else "falling" if chg <= t["falling_pct"]
                  else "rising" if chg >= t["rising_pct"] else "stable")
-    return {"dir": direction, "change_pct": round(chg, 1), "first": first, "last": last, "days": len(window) - 1}
+    # a GMP that spiked and came back is not "rising" just because it is above where the window started
+    peak = max(v for _d, v in window)
+    off_peak = (peak - last) / max(abs(peak), (ipo.price_high or 100) * 0.01) * 100 if peak > 0 else 0.0
+    if off_peak > t.get("off_peak_pct", 15) and direction in ("rising", "stable"):
+        direction = "falling from peak"
+    return {"dir": direction, "change_pct": round(chg, 1), "first": first, "last": last, "days": len(window) - 1,
+            "peak": peak, "off_peak_pct": round(off_peak, 1)}
 
 
 def r25_trend(ipo: IPO, c: dict) -> RuleResult:
@@ -527,7 +533,9 @@ def r25_trend(ipo: IPO, c: dict) -> RuleResult:
     if not tr:
         return _na("R25", n, "not enough GMP history")
     d = f"{tr['dir']}: ₹{tr['first']:g} → ₹{tr['last']:g} over {tr['days']} days"
-    score = {"rising": 1, "stable": 0.7, "falling": 0.3, "falling sharply": 0}[tr["dir"]]
+    if tr["dir"] == "falling from peak":
+        d += f" (peak ₹{tr['peak']:g}, {tr['off_peak_pct']:.0f}% below)"
+    score = {"rising": 1, "stable": 0.7, "falling": 0.3, "falling sharply": 0, "falling from peak": 0.3}[tr["dir"]]
     st = "PASS" if score >= 0.7 else "WARN" if score > 0 else "FAIL"
     return _r("R25", n, st, score, d)
 
