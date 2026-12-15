@@ -7,7 +7,7 @@ from datetime import date
 
 DISCLAIMER = "<i>Not investment advice. Based on historical patterns; can be wrong.</i>"
 TG_LIMIT = 4096
-ICON = {"STRONG APPLY": "🟢 STRONG APPLY", "APPLY SMALL": "🟡 APPLY SMALL", "AVOID": "🔴 AVOID",
+ICON = {"STRONG APPLY": "🟢 STRONG APPLY", "APPLY": "🟢 APPLY", "APPLY SMALL": "🟡 APPLY SMALL", "AVOID": "🔴 AVOID",
         "NEUTRAL": "⚪ NEUTRAL (skip unless you want a small lottery ticket)", "PENDING": "⏳ VERDICT PENDING"}
 TREND_ARROW = {"rising": "↑ rising", "stable": "→ stable", "falling": "↓ falling", "falling sharply": "⇊ falling sharply"}
 REGISTRARS = {
@@ -243,7 +243,7 @@ def _scores_line(a: dict) -> str:
 
 
 # After bidding closes nobody can apply any more: say how listing looks, not what to do.
-OUTLOOK = {"STRONG APPLY": "🟢 strong", "APPLY SMALL": "🟡 moderate", "NEUTRAL": "⚪ weak", "AVOID": "🔴 weak",
+OUTLOOK = {"STRONG APPLY": "🟢 strong", "APPLY": "🟢 good", "APPLY SMALL": "🟡 moderate", "NEUTRAL": "⚪ weak", "AVOID": "🔴 weak",
            "PENDING": "N/A"}
 
 
@@ -267,8 +267,31 @@ def final_verdict(a: dict, title: str = "") -> str:
     lines = [f"<b>{verdict_label(a)} — {name}</b>" + (f"\n<i>{e(title)}</i>" if title else ""),
              _price_line(a), _sub_line(a), _gmp_line(a), *_expect_lines(a), *_allot_lines(a), _profit_line(a),
              _long_term_line(a), _flags_line(a), _scores_line(a) + f" | why: {e(a['verdict_why'])}", _conf_line(a),
-             FAMILY_TIP, _asof(a), DISCLAIMER]
-    return "\n".join(lines)
+             *_backtest_lines(a), FAMILY_TIP, _asof(a), DISCLAIMER]
+    return "\n".join(x for x in lines if x)
+
+
+APPLY_NOTE = "ℹ️ <b>Lower expected gain than STRONG APPLY</b>: demand and GMP are good, not exceptional."
+
+
+def _backtest_lines(a: dict) -> list[str]:
+    """Backtest of this verdict bucket with a 95% confidence interval (Wilson) for the share listing above issue."""
+    v = a.get("verdict")
+    out = [APPLY_NOTE] if v == "APPLY" else []
+    if v not in ("STRONG APPLY", "APPLY"):
+        return out
+    b = a.get("verdict_backtest")
+    if not b or not b.get("n"):
+        return out + ["📊 Backtest for this verdict: not available yet."]
+    line = (f"📊 Backtest ({b['years']}, n={b['n']}): {b['above_pct']:.0f}% listed above issue "
+            f"(95% CI {b['ci_low']:.0f}–{b['ci_high']:.0f}%) · avg {b['avg']:+.1f}% · median {b['median']:+.1f}% · "
+            f"worst {b['worst']:+.1f}%")
+    if b["n"] < 30:
+        line += " — small sample, treat with care"
+    out.append(e(line))
+    if b.get("late_share", 0) >= 0.5:
+        out.append("<i>Most past IPOs here use GMP or QIB from after 2:30 PM, so this backtest is likely optimistic.</i>")
+    return out
 
 
 def last_call(a: dict) -> str:

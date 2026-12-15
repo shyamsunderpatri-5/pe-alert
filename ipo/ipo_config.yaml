@@ -177,6 +177,9 @@ weights:
 
 verdict:
   strong_apply: {listing_min: 75, qib_min: 50, haircut_gmp_min: 15}
+  # 🟢 APPLY (approved 2026-12-15): demand + GMP good but below STRONG; lower expected gain than STRONG APPLY.
+  # GMP after the haircut, in % of issue price: min <= value < max. Checked only when not STRONG APPLY.
+  apply: {qib_min: 10, haircut_gmp_min: 5, haircut_gmp_max: 20}
   apply_min: 60
   avoid_below: 50                    # 50–60 = NEUTRAL (skip unless you want a small lottery ticket)
   avoid_qib_below: 2                 # applied only once the final-day QIB number is in

@@ -19,8 +19,9 @@ SHELL=/bin/bash
 # all day, logged to ~/data/market_watch.jsonl. No Telegram messages. Report: GE/market_watch.py --report
 */15 * * * * "$HOME/app/deploy/run.sh" watch
 
-# IPO analysis: every 15 min, 8:45 AM-11:45 PM Mon-Fri (NSE trading days). Telegram ONLY for a STRONG APPLY on the
-# final bidding day (2:30 PM, or 4:15 PM if it only becomes strong then) and "IPO job failed". The rest (analysis,
+# IPO analysis: every 15 min, 8:45 AM-11:45 PM Mon-Fri (NSE trading days). Telegram ONLY for 🟢 STRONG APPLY or
+# 🟢 APPLY on the final bidding day (2:30 PM, or 4:15 PM if reached only then) — private chat + shared channel —
+# and "IPO job failed" (private only). The rest (analysis,
 # predictions, accuracy, /ipo commands) runs silently. Times: ipo/ipo_config.yaml
 45 8 * * 1-5 "$HOME/app/deploy/run.sh" ipo
 */15 9-23 * * 1-5 "$HOME/app/deploy/run.sh" ipo

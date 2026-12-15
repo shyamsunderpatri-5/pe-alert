@@ -1,8 +1,9 @@
 """
 Market-only alerts for a shared Telegram channel (people other than the owner).
 
-What is shared: official IBJA gold rates, the 30-day average and dip level, and NIFTY 500 PE,
-median, tier and buy-zone level. NEVER shared: the owner's buys, prices paid, ₹ amounts, shop
+What is shared: official IBJA gold rates, the 30-day average and dip level, NIFTY 500 PE,
+median, tier and buy-zone level, and buy alerts in the owner's own format (IPO 🟢 STRONG APPLY / 🟢 APPLY,
+growth scanner 🚀) — each with its "Not investment advice" line. Error / FAILED alerts are private only. NEVER shared: the owner's buys, prices paid, ₹ amounts, shop
 accounts, grams, PE money examples, fund name or the investing ladder.
 
 Connecting: the owner adds the bot to a Telegram channel as an admin. The bot listener sees that
@@ -17,6 +18,7 @@ import json
 import logging
 import math
 import os
+import re
 from pathlib import Path
 
 import requests
@@ -71,15 +73,17 @@ def mark_posted(kind: str, day: date) -> None:
         _save(d)
 
 
-def post(text: str) -> bool:
+def post(text: str, parse_mode: str | None = None) -> bool:
     """Send to the shared channel. False (and nothing sent) when no channel is connected."""
     ch = channel()
     token = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN", "")
     if not ch or not token:
         return False
+    body = {"chat_id": ch["chat_id"], "text": text}
+    if parse_mode:
+        body["parse_mode"] = parse_mode
     try:
-        r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                          json={"chat_id": ch["chat_id"], "text": text}, timeout=20)
+        r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", json=body, timeout=20)
         r.raise_for_status()
         return True
     except Exception as exc:     # never log the URL: it holds the token
@@ -95,6 +99,32 @@ def post_once(kind: str, day: date, text: str) -> bool:
         mark_posted(kind, day)
         return True
     return False
+
+
+def _plain(html: str) -> str:
+    return re.sub(r"<[^>]+>", "", html).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
+def post_alert(alert_id: str, html: str, limit: int = 4096) -> bool:
+    """A buy alert (IPO 🟢 STRONG APPLY / 🟢 APPLY, growth 🚀) in the owner's exact format, once per alert id.
+    HTML first, plain text if Telegram rejects the HTML; long messages are split at line breaks."""
+    d = _load()
+    if not d.get("chat_id") or alert_id in d.get("alerts_posted", []):
+        return False
+    parts, cur = [], ""
+    for line in html.split("\n"):
+        if cur and len(cur) + len(line) + 1 > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    parts.append(cur)
+    ok = all(post(p, "HTML") or post(_plain(p)) for p in parts)
+    if ok:
+        d = _load()
+        d["alerts_posted"] = (d.get("alerts_posted", []) + [alert_id])[-300:]
+        _save(d)
+    return ok
 
 
 # ---------------------------------------------------------------- messages (pure)

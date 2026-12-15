@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT))
 
 import gold_alert as ga  # noqa: E402
 import ipo.config  # noqa: E402
+import share  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -22,3 +23,10 @@ def _no_live_market_extras(monkeypatch):
 def _ipo_data_dir(monkeypatch, tmp_path):
     """IPO state/cache never touch the real data dir in tests."""
     monkeypatch.setattr(ipo.config, "DATA_DIR", tmp_path / "ipo_data")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_shared_channel(monkeypatch, tmp_path):
+    """No test ever posts to the real shared channel (the server's tests run with the real bot token in .env)."""
+    monkeypatch.setattr(share, "SHARE_FILE", tmp_path / "share.json")
+    monkeypatch.setattr(share.requests, "post", lambda *a, **k: pytest.fail("network call to Telegram in a test"))

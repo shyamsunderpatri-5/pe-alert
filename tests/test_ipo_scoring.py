@@ -97,8 +97,8 @@ def test_low_qib_before_final_day_is_not_an_automatic_avoid():
 
 def test_verdict_bands():
     assert scoring.verdict(C, 80, 60, 20, None, 30, [], True)[0] == "STRONG APPLY"
-    assert scoring.verdict(C, 80, 30, 20, None, 30, [], True)[0] == "APPLY SMALL"   # QIB < 50x
-    assert scoring.verdict(C, 80, 60, 10, None, 15, [], True)[0] == "APPLY SMALL"   # haircut GMP < 15%
+    assert scoring.verdict(C, 80, 30, 20, None, 30, [], True)[0] == "APPLY SMALL"   # QIB < 50x, haircut GMP >= 20%
+    assert scoring.verdict(C, 80, 60, 10, None, 15, [], True)[0] == "APPLY"         # haircut GMP < 15%: APPLY band
     assert scoring.verdict(C, 55, 60, 20, None, 30, [], True)[0] == "NEUTRAL"
     assert scoring.verdict(C, 45, 60, 20, None, 30, [], True)[0] == "AVOID"
     assert scoring.verdict(C, 80, 60, 20, {"dir": "falling"}, 1.5, [], True)[0] == "AVOID"
@@ -206,3 +206,21 @@ def test_manual_gmp_lowers_confidence():
     assert a["prediction"]["gmp_source"] == "manual"
     assert a["confidence"] in ("Medium", "Low")
     assert "GMP entered manually" in a["confidence_why"]
+
+
+@pytest.mark.parametrize("score,qib,adj,expected", [
+    (65, 10, 5, "APPLY"),            # band edges: QIB >= 10x, 5% <= haircut GMP < 20%
+    (65, 25, 19.9, "APPLY"),
+    (65, 9.9, 10, "APPLY SMALL"),    # QIB below 10x
+    (65, 25, 4.9, "APPLY SMALL"),    # haircut GMP below 5%
+    (65, 25, 20, "APPLY SMALL"),     # at the 20% cap (configured upper bound)
+    (55, 12, 8, "APPLY"),            # listing score 50-60 does not block APPLY
+    (45, 12, 8, "AVOID"),            # but an AVOID reason does
+    (80, 60, 16, "STRONG APPLY"),    # STRONG wins over APPLY
+])
+def test_apply_band(score, qib, adj, expected):
+    assert scoring.verdict(C, score, qib, adj, None, adj / 0.75, [], True)[0] == expected
+
+
+def test_apply_blocked_by_red_flag():
+    assert scoring.verdict(C, 70, 20, 10, None, 13, ["pledge"], True)[0] == "AVOID"

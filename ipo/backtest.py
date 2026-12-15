@@ -365,3 +365,78 @@ def approve() -> dict:
 def brlm_stats() -> dict:
     p = data_path("brlm_stats.json")
     return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+
+
+# -- verdict buckets (shown with a confidence interval in STRONG APPLY / APPLY alerts) --------------------------
+def _wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson score interval (%) for k successes out of n: honest for small n and for 0% / 100%."""
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5 / d
+    return 100 * max(0.0, c - h), 100 * min(1.0, c + h)
+
+
+def verdict_stats(rows: list[dict], cfg: dict, today: date) -> dict:
+    """Past mainboard IPOs sorted into the STRONG APPLY and APPLY buckets with the information of the 2:30 PM
+    verdict: our own logged QIB and GMP when we have them, else the close-day GMP / final QIB (later than 2:30 PM:
+    counted in `late_share`). The listing score cannot be rebuilt for past IPOs, so STRONG APPLY uses its QIB and
+    haircut-GMP conditions only."""
+    logged = verdict_gmp_log()
+    hc = rules.haircut(cfg)["base"]
+    v = cfg["verdict"]
+    s, ap = v["strong_apply"], v.get("apply")
+    buckets: dict[str, list] = {"STRONG APPLY": [], "APPLY": []}
+    for r in rows:
+        gain = r.get("listing_gain_pct")
+        if gain is None:
+            continue
+        g, src = _vt_gmp(r, logged)
+        own = logged.get(r.get("symbol") or "") or logged.get(norm_name(r["name"])) or {}
+        q = (own.get("subscription") or {}).get("qib")
+        q_logged = q is not None
+        if q is None:
+            q = r.get("qib")
+        if g is None or q is None:
+            continue
+        adj = g * (1 - hc)
+        if q >= s["qib_min"] and adj >= s["haircut_gmp_min"]:
+            k = "STRONG APPLY"
+        elif ap and q >= ap["qib_min"] and ap["haircut_gmp_min"] <= adj < ap["haircut_gmp_max"]:
+            k = "APPLY"
+        else:
+            continue
+        buckets[k].append((gain, src == "eve" or not q_logged, str(r.get("listing_date") or "")[:4]))
+    out: dict = {"built": today.isoformat(), "haircut": hc,
+                 "note": "past IPOs have no listing score: STRONG APPLY = QIB and haircut-GMP conditions only"}
+    for k, xs in buckets.items():
+        if not xs:
+            out[k] = {"n": 0}
+            continue
+        gains = [x[0] for x in xs]
+        n, above = len(gains), sum(x > 0 for x in gains)
+        lo, hi = _wilson(above, n)
+        yrs = sorted({x[2] for x in xs if x[2]})
+        out[k] = {"n": n, "above_pct": round(100 * above / n, 1), "ci_low": round(lo, 1), "ci_high": round(hi, 1),
+                  "avg": round(mean(gains), 2), "median": round(median(gains), 2), "worst": round(min(gains), 2),
+                  "years": (f"{yrs[0]}–{yrs[-1][2:]}" if len(yrs) > 1 else (yrs[0] if yrs else "")),
+                  "late_share": round(sum(x[1] for x in xs) / n, 2)}
+    data_path("calibration").mkdir(parents=True, exist_ok=True)
+    data_path("calibration", "verdict_stats.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
+    return out
+
+
+def load_verdict_stats() -> dict:
+    p = data_path("calibration", "verdict_stats.json")
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def refresh_verdict_stats(cfg: dict, today: date) -> dict | None:
+    """Rebuild the bucket stats from the stored backtest dataset (cheap; run nightly)."""
+    p = data_path("backtest_dataset.json")
+    if not p.is_file():
+        return None
+    return verdict_stats(json.loads(p.read_text(encoding="utf-8")), cfg, today)

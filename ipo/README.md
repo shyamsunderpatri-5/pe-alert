@@ -29,8 +29,8 @@ Telegram gets **only** two kinds of IPO message:
 
 | When | Message |
 |---|---|
-| 2:30 PM, final bidding day | 🟢 STRONG APPLY (full verdict) — only if the verdict is STRONG APPLY |
-| 4:15 PM, final bidding day | 🟢 STRONG APPLY — only if it was not strong at 2:30 PM and became strong by 4:15 PM |
+| 2:30 PM, final bidding day | 🟢 STRONG APPLY or 🟢 APPLY (full verdict, backtest with 95% CI) — private chat + shared channel |
+| 4:15 PM, final bidding day | 🟢 STRONG APPLY / 🟢 APPLY if reached only by 4:15 PM, or the upgrade APPLY → STRONG APPLY (never a downgrade) |
 | any run | 🔴 IPO job FAILED (once a day) |
 
 Everything else runs silently: analysis of every IPO (`/ipo list`, `/ipo <name>`), predictions, verdict-time GMP
@@ -79,3 +79,10 @@ is used when it is from the same day as the timestamped one. Among the sources u
 three or more → the median. The haircut (default 25%) is applied to that value. The GMP used by each 2:30 PM
 verdict is logged to `verdict_gmp.jsonl`; calibration uses it (or the GMP history at bidding close), never the
 tracker's last GMP, which can include listing-morning information.
+
+### 🟢 APPLY (added 2026-12-15)
+QIB ≥ 10x and GMP after the haircut between 5% and 20% of the issue price (`verdict.apply` in ipo_config.yaml), when the
+IPO is not STRONG APPLY and has no AVOID reason. Labelled "lower expected gain than STRONG APPLY". Both buy verdicts
+show their backtest bucket (n, % above issue with a 95% Wilson interval, avg/median/worst), rebuilt every night from the
+backtest dataset, preferring the QIB and GMP logged at the 2:30 PM verdict (older IPOs use later numbers: flagged).
+Buy alerts go to the private chat and, when connected, the shared channel in the same format; failures stay private.
