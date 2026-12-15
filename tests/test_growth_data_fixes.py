@@ -431,3 +431,12 @@ def test_nse_parser_reads_diluted_eps():
     import inspect
     assert "DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations" in inspect.getsource(nse)
     assert nse.PARSER_VERSION == 3
+
+
+def test_zero_eps_placeholder_is_ignored():
+    v = _bonus_view()
+    for p in v["periods"]:
+        if p["months"] == 12 and p["end"].startswith("2026"):
+            p["eps"] = 0.0
+    m = metrics.compute(v, [], [], date(2026, 12, 15))
+    assert m["eps"] is not None and abs(m["eps"] - 14.4) < 1e-9      # FY25 EPS: the 0.00 row is skipped

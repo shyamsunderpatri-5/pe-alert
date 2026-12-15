@@ -215,7 +215,7 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
     # reflects splits / bonuses before it was filed (Ind AS 33 / ASC 260), so the factors between the two filing
     # dates are applied
     R = share_basis(prices, adj_prices)
-    eps = [a for a in ans if a.get("eps") is not None]
+    eps = [a for a in ans if a.get("eps")]          # 0.00 is a filing placeholder, not a real EPS
     m["eps"] = eps[-1]["eps"] if eps else None
     m["eps_cagr3"] = m["eps_yoy"] = None
     if eps:

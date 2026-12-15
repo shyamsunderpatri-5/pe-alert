@@ -268,9 +268,10 @@ def parse_results_xbrl(x: str, filed: str, basis: str, url: str = "") -> dict:
                    "interest": fin, "da": dep,
                    "ocf": n(d, "CashFlowsFromUsedInOperatingActivities"),
                    "capex": n(d, "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"),
-                   "eps": n(d, "DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations",
-                            "DilutedEarningsPerShareAfterExtraordinaryItems",
-                            "DilutedEarningsLossPerShareFromContinuingOperations"),
+                   "eps": next((v for v in (n(d, t) for t in (
+                       "DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations",
+                       "DilutedEarningsPerShareAfterExtraordinaryItems",
+                       "DilutedEarningsLossPerShareFromContinuingOperations")) if v), None),  # 0.00 = placeholder
                    "src": url[-60:]}
             if any(rec[k] is not None for k in ("revenue", "pat", "ocf")):
                 periods.append(rec)
