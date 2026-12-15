@@ -52,11 +52,28 @@ def send(text: str, alert_id: str | None, dry_run: bool) -> bool:
     return ok
 
 
-def emit(alert_id: str, text: str, dry_run: bool) -> None:
+def emit(alert_id: str, text: str, dry_run: bool, shared: bool = False) -> None:
+    """Private chat first; buy alerts (shared=True) also go to the shared channel. Errors never do."""
     if not dry_run and st.already_sent(alert_id):
         return
-    if send(text, alert_id, dry_run) and not dry_run:
-        st.mark_sent(alert_id)
+    if send(text, alert_id, dry_run):
+        if not dry_run:
+            st.mark_sent(alert_id)
+        if shared:
+            share_buy(alert_id, text, dry_run)
+
+
+def share_buy(alert_id: str, text: str, dry_run: bool) -> None:
+    """Same buy alert, same format (incl. the disclaimer), to the shared channel the owner connected (if any)."""
+    sys.path.insert(0, str(_ROOT / "GE"))
+    import share  # noqa: PLC0415  (GE/share.py: shared channel registry + sender)
+
+    if dry_run:
+        state = "connected" if share.channel() else "NOT connected (would be skipped)"
+        print(f"\n----- [DRY RUN -> shared channel, {state}] {alert_id} -----\n(same message as above)\n")
+        return
+    ok = share.post_alert(alert_id, text)
+    logger.info("Alert %s shared channel posted=%s", alert_id, ok)
 
 
 # -- timing ------------------------------------------------------------------
@@ -176,32 +193,41 @@ def check_results(f: Fetcher, cfg: dict, ctx: dict, now: datetime, dry_run: bool
 
 
 URGENT = ("final_verdict", "last_call")
-SEND_VERDICT = "STRONG APPLY"   # the ONLY IPO message: a STRONG APPLY on the final bidding day
+# The ONLY IPO messages: 🟢 STRONG APPLY or 🟢 APPLY on the final bidding day (private chat + shared channel)
+SEND_VERDICTS = {"STRONG APPLY": "strong_apply", "APPLY": "apply"}
 
 
 def handle_due(ipo: IPO, a: dict, kind: str, d: str, now: datetime, dry_run: bool) -> None:
-    """Telegram only for a STRONG APPLY at the 2:30 PM verdict, or at the 4:15 PM last call if it only became
-    strong then. Everything else (new IPO, updates, closed, allotment, listing day, AVOID...) is recorded silently:
-    predictions and verdict-time GMP are still stored for accuracy and calibration."""
-    strong = a["verdict"] == SEND_VERDICT
+    """Telegram only for 🟢 STRONG APPLY or 🟢 APPLY at the 2:30 PM verdict, or at the 4:15 PM last call if it only
+    reached that verdict then (APPLY at 2:30 PM that becomes STRONG at 4:15 PM sends the upgrade; never a downgrade).
+    Everything else (new IPO, updates, closed, allotment, listing day, AVOID...) is recorded silently: predictions and
+    the 2:30 PM QIB + GMP are still stored for accuracy and calibration."""
+    v = a["verdict"]
+    buy = v in SEND_VERDICTS
+    if buy:  # backtest of this verdict bucket, with a 95% CI, shown in the alert
+        a = dict(a, verdict_backtest=backtest.load_verdict_stats().get(v))
+    sub = a.get("sub_note") or now.strftime("%H:%M")
     if kind == "final_verdict":
         if not dry_run:
             store_prediction(a)
-            log_verdict_gmp(a)
-        if strong:
-            emit(f"{ipo.key}:strong_apply", messages.final_verdict(
-                a, f"FINAL DAY — subscription as of {a.get('sub_note') or now.strftime('%H:%M')}"), dry_run)
+            log_verdict_gmp(a)   # 2:30 PM QIB (subscription) + GMP: the backtest prefers these
+        if buy:
+            emit(f"{ipo.key}:{SEND_VERDICTS[v]}", messages.final_verdict(a, f"FINAL DAY — subscription as of {sub}"),
+                 dry_run, shared=True)
     elif kind == "last_call":
         if not dry_run:
             store_prediction(a)  # latest numbers replace the 2:30 PM prediction
-        if strong:  # emit() never repeats: sent here only if it was not STRONG at 2:30 PM
-            emit(f"{ipo.key}:strong_apply", messages.final_verdict(
-                a, f"Became STRONG APPLY at the last call — bidding closes 5 PM (subscription as of "
-                   f"{a.get('sub_note') or now.strftime('%H:%M')})"), dry_run)
+        already = [x for x in SEND_VERDICTS.values() if not dry_run and st.already_sent(f"{ipo.key}:{x}")]
+        upgrade = v == "STRONG APPLY" and "strong_apply" not in already
+        if buy and (not already or upgrade):
+            emit(f"{ipo.key}:{SEND_VERDICTS[v]}", messages.final_verdict(
+                a, f"{'Upgraded to' if already else 'Became'} {v} at the last call — bidding closes 5 PM "
+                   f"(subscription as of {sub})"), dry_run, shared=True)
     elif kind == "listing_preopen" and not dry_run:
         store_prediction(a)      # freshest GMP before listing (accuracy tracking)
-    if not strong or kind not in URGENT:
-        logger.info("%s %s: %s — no message (only %s on the final day is sent)", ipo.name, d, a["verdict"], SEND_VERDICT)
+    if not buy or kind not in URGENT:
+        logger.info("%s %s: %s — no message (only %s on the final day is sent)", ipo.name, d, v,
+                    " / ".join(SEND_VERDICTS))
     if not dry_run:
         st.mark_sent(f"{ipo.key}:{d}")   # handled: not evaluated again
 
@@ -289,6 +315,9 @@ def night(cfg: dict, now: datetime) -> None:
     built = json.loads(prop.read_text(encoding="utf-8"))["date"][:7] if prop.is_file() else ""
     if today >= first and built != f"{today:%Y-%m}":
         calibrate(f, cfg, today)
+    vs = backtest.refresh_verdict_stats(cfg, today)   # STRONG APPLY / APPLY buckets + 95% CI for the alerts
+    if vs:
+        logger.info("verdict backtest: STRONG APPLY n=%s, APPLY n=%s", vs["STRONG APPLY"].get("n"), vs["APPLY"].get("n"))
     if f.failures:
         logger.warning("Fetch failures this run: %s", json.dumps(f.failures)[:2000])
 

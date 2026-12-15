@@ -19,8 +19,9 @@ SHELL=/bin/bash
 # all day, logged to ~/data/market_watch.jsonl. No Telegram messages. Report: GE/market_watch.py --report
 */15 * * * * "$HOME/app/deploy/run.sh" watch
 
-# IPO analysis: every 15 min, 8:45 AM-11:45 PM Mon-Fri (NSE trading days). Telegram ONLY for a STRONG APPLY on the
-# final bidding day (2:30 PM, or 4:15 PM if it only becomes strong then) and "IPO job failed". The rest (analysis,
+# IPO analysis: every 15 min, 8:45 AM-11:45 PM Mon-Fri (NSE trading days). Telegram ONLY for 🟢 STRONG APPLY or
+# 🟢 APPLY on the final bidding day (2:30 PM, or 4:15 PM if reached only then) — private chat + shared channel —
+# and "IPO job failed" (private only). The rest (analysis,
 # predictions, accuracy, /ipo commands) runs silently. Times: ipo/ipo_config.yaml
 45 8 * * 1-5 "$HOME/app/deploy/run.sh" ipo
 */15 9-23 * * 1-5 "$HOME/app/deploy/run.sh" ipo
@@ -36,8 +37,12 @@ SHELL=/bin/bash
 # newly meets the alert condition, "Growth job FAILED" (max once a day). /growth commands answer from stored results.
 15 4 * * 2-6 "$HOME/app/deploy/run.sh" growth
 # Growth backtest (no messages): 1st Sunday of the month, 04:15 AM -> PROPOSED weights/thresholds (/growth approve)
-# (cron ORs day-of-month with day-of-week, so the first-week test is done in the shell)
-15 4 * * 0 [ "$(date +\%d)" -le 7 ] && "$HOME/app/deploy/run.sh" growth-backtest
+# run.sh skips other Sundays itself (and reports success to healthchecks.io, so a skip is never "down")
+15 4 * * 0 "$HOME/app/deploy/run.sh" growth-backtest
+
+# Dead-man's switch: pings healthchecks.io every 10 min (deploy/healthchecks.yaml). If the server or cron stops,
+# healthchecks.io alerts you; each job above also reports its own start and exit code.
+*/10 * * * * "$HOME/app/deploy/run.sh" heartbeat
 
 # Clear logs on the 1st of every month
 0 1 1 * * find "$HOME/data/logs" -name '*.log' -exec truncate -s 0 {} +

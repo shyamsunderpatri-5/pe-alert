@@ -2,6 +2,8 @@
 
 from datetime import date, timedelta
 
+import pytest
+
 from growth import backtest, context, growth_job, pipeline, pit, scoring, store
 from growth.config import load_config
 from growth_factory import AS_OF, company, ctx_for, write_prices
@@ -218,3 +220,33 @@ def test_failure_alert_at_most_once_a_day(monkeypatch):
     growth_job.fail_alert("boom", False)
     growth_job.fail_alert("boom again", False)
     assert len(sent) == 1 and sent[0].startswith("failed:")
+
+
+# -- shared channel: 🚀 buy alerts only (same text); first report and FAILED stay private -------------------------
+@pytest.fixture
+def channel(monkeypatch):
+    import share
+    share.connect(-1001, "Gold & PE Daily")
+    posts = []
+    monkeypatch.setattr(share, "post", lambda text, parse_mode=None: posts.append((text, parse_mode)) or True)
+    return posts
+
+
+def test_buy_alert_goes_to_shared_channel_in_same_format(monkeypatch, channel):
+    sent = []
+    monkeypatch.setattr(growth_job, "send", lambda text, aid, dry: sent.append(text) or True)
+    st = store.alert_state()
+    st["first_report_sent"] = "2026-12-01T05:00"
+    store.save_alert_state(st)
+    growth_job.process_alerts([_a()], CFG, True, False)
+    assert len(sent) == 1 and channel == [(sent[0], "HTML")]
+    assert "HIGH-GROWTH BUY CANDIDATE" in channel[0][0] and "Not investment advice" in channel[0][0]
+    growth_job.process_alerts([_a()], CFG, True, False)
+    assert len(channel) == 1                                # never twice
+
+
+def test_first_report_and_failures_stay_private(monkeypatch, channel):
+    monkeypatch.setattr(growth_job, "send", lambda text, aid, dry: True)
+    growth_job.process_alerts([_a()], CFG, True, False)    # first report
+    growth_job.fail_alert("boom", False)
+    assert channel == []

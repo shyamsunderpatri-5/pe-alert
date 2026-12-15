@@ -131,6 +131,10 @@ def verdict(c: dict, lscore: float | None, qib: float | None, adj_gmp: float | N
     s = v["strong_apply"]
     if lscore >= s["listing_min"] and (qib or 0) >= s["qib_min"] and (adj_gmp or 0) >= s["haircut_gmp_min"]:
         return "STRONG APPLY", f"score {lscore:.0f}, QIB {qib:.0f}x, haircut GMP {adj_gmp:.0f}%"
+    ap = v.get("apply")
+    if (ap and qib is not None and qib >= ap["qib_min"] and adj_gmp is not None
+            and adj_gmp >= ap["haircut_gmp_min"] and adj_gmp < ap.get("haircut_gmp_max", float("inf"))):
+        return "APPLY", f"QIB {qib:.0f}x, haircut GMP {adj_gmp:.0f}% (lower expected gain than STRONG APPLY)"
     if lscore >= v["apply_min"]:
         return "APPLY SMALL", f"score {lscore:.0f}"
     return "NEUTRAL", f"score {lscore:.0f} (between {v['avoid_below']} and {v['apply_min']})"
