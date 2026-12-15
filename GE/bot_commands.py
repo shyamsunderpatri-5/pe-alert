@@ -56,8 +56,8 @@ def _pct_vs(p: float, ref: float) -> str:
 
 def quote_gold(today: date, st: dict, rates: dict | None = None, market: dict | None = None) -> str:
     """
-    Read-only gold snapshot from official IBJA rates only — no estimates. Trigger prices come from
-    ga.next_buy_trigger, the same function the daily alert uses. A live call (rates not given) also
+    Read-only gold snapshot from official IBJA rates only — no estimates. The next buy day comes from
+    ga.next_buy_day, the same function the daily reminder uses. A live call (rates not given) also
     shows the Khazana app rate and the GOLDBEES quote when those sites answer.
     """
     if market is None and rates is None:
@@ -109,15 +109,9 @@ def quote_gold(today: date, st: dict, rates: dict | None = None, market: dict | 
         paid = ", ".join("₹{:,}".format(round(b["price"])) for b in buys)
         lines.append(f"✅ Both buys done this month ({paid}).")
     else:
-        lvl, why = ga.next_buy_trigger(buys, avg)
-        k = len(buys) + 1
-        deadline = ga.BUY1_DEADLINE if k == 1 else ga.BUY2_DEADLINE
-        if lvl:
-            status = ""
-            if p22 is not None:
-                status = " — ✅ MET today" if ga._lte(p22, lvl) else f" — not met (today ₹{p22 - lvl:,.2f} above)"
-            lines.append(f"🎯 Buy {k} trigger: 22K ≤ ₹{lvl:,.2f}/g ({why}){status}")
-        lines.append(f"   Otherwise Buy {k} on the {ga._ordinal(deadline)}.")
+        k, due = ga.next_buy_day(buys, today)
+        when = "today" if due <= today else f"on {due:%d %b}"
+        lines.append(f"🗓️ Next: Buy {k} of {n} {when} (fixed date; next IBJA rate day if a holiday).")
     lines.append("ℹ️ Official IBJA rates only. The 12:05 PM check sends the actual buy alert.")
     return "\n".join(lines)
 

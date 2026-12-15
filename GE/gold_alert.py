@@ -1,18 +1,17 @@
 """
 Gold Price Alert Program (GE)
 =============================
-Watches the 22K gold price in India daily and sends Telegram alerts when
-an optimal buying opportunity occurs.
+Sends a simple buy reminder on two fixed days a month (switched from dip-buying on 2026-12-15: a 12-year
+backtest found the dip rule only 0.05% cheaper than fixed dates, below the 1% the user set as the bar).
 
-Price: IBJA AM rate, 916 (22K) and 999 (24K), ₹ per gram.
+Price: IBJA AM rate, 916 (22K) and 999 (24K), ₹ per gram (shown for information only).
 Two buys per month (₹11,000 + ₹11,000):
-1. Buy 1 (1st-15th): 22K <= 30-day average * (1 - BELOW_AVG_PCT/100) (default 3%); else on the 15th.
-2. Buy 2 (any day after Buy 1, by the 28th): 22K <= Buy 1 * (1 - BUY2_BELOW_BUY1_PCT/100),
-   or the 30-day-average rule while 22K <= Buy 1; else on the 28th.
-The 30-day average comes from IBJA's daily history, so it carries across months.
+1. Buy 1 on the 15th (BUY1_DAY); a weekend / IBJA holiday moves it to the next day IBJA publishes a rate.
+2. Buy 2 on the 28th (BUY2_DAY), same rule.
+The reminder shows the IBJA rate and its 30-day average (from IBJA's daily history) for information.
 
-Messages are sent ONLY when you need to buy: a buy instruction (dip or the 15th/28th deadline), or a buy from
-last month that never got a rate. Errors ("rate check failed") are also sent. Nothing else.
+GOLD_BUY_REMINDERS=0 turns the buy reminders (and the no-rate notices) off completely, e.g. with an automatic
+gold-ETF SIP; only the "gold rate check failed" error alert is still sent.
 """
 
 import argparse
@@ -59,19 +58,22 @@ else:
 
 # Configuration defaults
 MONTHLY_AMOUNT = int(os.getenv("MONTHLY_AMOUNT", "22000"))
-# Buy signal: 22K at least BELOW_AVG_PCT % below its average over the last AVG_DAYS calendar days
-# (spans month boundaries — replaced the old month-high dip / one-day-fall rules on 2026-12-01)
-BELOW_AVG_PCT = float(os.getenv("BELOW_AVG_PCT", "3.0"))
+# 30-day average of the official AM rate: shown in the reminder for information (no buy rule uses it)
 AVG_DAYS = int(os.getenv("AVG_DAYS", "30"))
+# Buy reminders on/off (off = only the "rate check failed" error alert, e.g. with an automatic ETF SIP)
+def _flag(v: str | None, default: bool = True) -> bool:
+    return default if v is None or not v.strip() else v.strip().lower() not in ("0", "false", "no", "off")
+
+
+BUY_REMINDERS = _flag(os.getenv("GOLD_BUY_REMINDERS"))
 DEADLINE_DAY = int(os.getenv("DEADLINE_DAY", "28"))
 CHECK_TIME = os.getenv("CHECK_TIME", "12:35")
 # Gold shop savings accounts (₹ each) — message shows grams of 22K each amount reserves today
 SHOP_ACCOUNTS = [int(x) for x in os.getenv("SHOP_ACCOUNTS", "11000,11000").split(",") if x.strip()]
-# Two-buy monthly plan: fixed amounts, Buy 1 deadline (1st..15th), Buy 2 deadline (16th..28th)
+# Two fixed buy days a month (fixed amounts); a non-rate day moves the buy to the next IBJA rate day
 BUY_AMOUNTS = [int(x) for x in os.getenv("BUY_AMOUNTS", "11000,11000").split(",") if x.strip()]
-BUY1_DEADLINE = int(os.getenv("BUY1_DEADLINE", "15"))
-BUY2_DEADLINE = int(os.getenv("BUY2_DEADLINE", os.getenv("DEADLINE_DAY", "28")))
-BUY2_BELOW_BUY1_PCT = float(os.getenv("BUY2_BELOW_BUY1_PCT", "1.0"))
+BUY1_DEADLINE = int(os.getenv("BUY1_DAY", os.getenv("BUY1_DEADLINE", "15")))
+BUY2_DEADLINE = int(os.getenv("BUY2_DAY", os.getenv("BUY2_DEADLINE", os.getenv("DEADLINE_DAY", "28"))))
 IBJA_URL = "https://ibjarates.com/"
 RETRY_GAP_SECONDS = int(os.getenv("RETRY_GAP_SECONDS", "300"))
 
@@ -411,22 +413,19 @@ def avg_22k_30d(am_22k: dict[date, float], today: date, days: int = AVG_DAYS,
     return round(sum(vals) / len(vals), 2)
 
 
-def next_buy_trigger(buys: list[dict], avg: float | None, below_avg_pct: float = BELOW_AVG_PCT,
-                     below_pct: float = BUY2_BELOW_BUY1_PCT) -> tuple[float | None, str]:
-    """
-    The 22K price at or below which the NEXT buy triggers, and why. Used by the daily alert and
-    by /gold, so both always show the same number.
-      Buy 1: 22K <= avg x (1 - 3%)
-      Buy 2: 22K <= Buy1 x (1 - 1%), or 22K <= avg x (1 - 3%) while not above Buy 1
-    """
-    avg_level = avg * (1.0 - below_avg_pct / 100.0) if avg else None
-    if not buys:
-        return avg_level, (f"{below_avg_pct:g}% below {AVG_DAYS}-day avg ₹{round(avg):,}" if avg else "")
-    b1 = float(buys[0]["price"])
-    lvl, why = b1 * (1 - below_pct / 100), f"{below_pct:g}% below Buy 1"
-    if avg_level and min(avg_level, b1) > lvl:
-        lvl, why = min(avg_level, b1), f"{below_avg_pct:g}% below {AVG_DAYS}-day avg ₹{round(avg):,}, not above Buy 1"
-    return lvl, why
+def next_buy_day(buys: list[dict], today: date) -> tuple[int, date]:
+    """(number, day) of the NEXT buy this month: Buy 1 on the 15th, Buy 2 on the 28th (or the next IBJA rate day
+    after it). Used by the daily reminder and by /gold, so both always agree."""
+    n = len(buys) + 1
+    day = _buy_deadline(today, BUY1_DEADLINE if n == 1 else BUY2_DEADLINE)
+    return n, date(today.year, today.month, day)
+
+
+def avg_vs_text(p22: float, avg: float | None) -> str:
+    if not avg:
+        return f"{AVG_DAYS}-day average: not enough official rates"
+    d = (p22 - avg) / avg * 100
+    return f"{AVG_DAYS}-day average ₹{round(avg):,}/g (today {abs(d):.1f}% {'below' if d < 0 else 'above'})"
 
 
 def ibja_today(rates: dict, today: date) -> tuple[float, float, tuple[date, float] | None] | None:
@@ -574,25 +573,15 @@ def save_state(state: dict, filepath: Path = _STATE_FILE) -> None:
 # ---------------------------------------------------------------------------
 # Two-buy monthly plan (fixed ₹11,000 + ₹11,000 every month)
 # ---------------------------------------------------------------------------
-#   avg = 22K average over the last 30 calendar days (IBJA history, today excluded, crosses months)
-#   Buy 1 window: 1st .. BUY1_DEADLINE (15th)
-#       buy early if 22K <= avg * (1 - BELOW_AVG%)
-#       otherwise buy on the deadline
-#   Buy 2 window: the day after Buy 1 .. BUY2_DEADLINE (28th)   (no wait for the 16th)
-#       buy early if 22K <= buy1_price * (1 - BUY2_BELOW_BUY1%)
-#                 or (22K <= avg * (1 - BELOW_AVG%) and 22K <= buy1_price)   (never above Buy 1)
-#       otherwise buy on the deadline
-#   No average available (history missing) -> only the Buy-1-price rule and deadlines apply.
-#   Deadlines that fall on a weekend move back to Friday (IBJA publishes Mon-Fri).
+#   Buy 1 on the 15th, Buy 2 on the 28th (BUY1_DAY / BUY2_DAY). A weekend or IBJA holiday moves the reminder
+#   FORWARD to the next day IBJA publishes a rate. The reminder shows 22K and its 30-day average for information.
 #   At most one buy per day. A buy missed by month end is flagged on the 1st of next month.
 
 def _buy_deadline(d: date, day: int) -> int:
-    """Deadline day in d's month, capped at month end and moved back off Sat/Sun."""
+    """Fixed buy day in d's month, capped at month end. Not moved here: the reminder goes out on the first day
+    on/after it that IBJA publishes a rate (weekends and holidays move it FORWARD)."""
     last = calendar.monthrange(d.year, d.month)[1]
-    dd = max(1, min(int(day), last))
-    while dd > 1 and date(d.year, d.month, dd).weekday() >= 5:
-        dd -= 1
-    return dd
+    return max(1, min(int(day), last))
 
 
 def _fmt_day(d: date, day: int) -> str:
@@ -600,15 +589,9 @@ def _fmt_day(d: date, day: int) -> str:
 
 
 def format_start_of_month_msg(month_year: str, price: float, amounts: list[int], d1: int, d2: int,
-                              now: date, avg_pct: float, below_pct: float, avg_days: int = AVG_DAYS) -> str:
-    return (
-        f"🟡 Gold plan for {month_year}: 2 buys of ₹{amounts[0]:,} + ₹{amounts[1]:,}. 22K today ₹{round(price):,}/g.\n"
-        f"• Buy 1 (1st–{_ordinal(d1)}): on the first day 22K is {avg_pct}% below its {avg_days}-day average "
-        f"— otherwise on {_fmt_day(now, d1)}.\n"
-        f"• Buy 2 (any day after Buy 1, by the {_ordinal(d2)}): on the first day 22K is {below_pct}% below your "
-        f"Buy 1 price, or {avg_pct}% below its {avg_days}-day average and not above Buy 1 — "
-        f"otherwise on {_fmt_day(now, d2)}."
-    )
+                              now: date) -> str:
+    return (f"🟡 Gold plan for {month_year}: ₹{amounts[0]:,} on {_fmt_day(now, d1)} and ₹{amounts[1]:,} on "
+            f"{_fmt_day(now, d2)} (next IBJA rate day if a holiday). 22K today ₹{round(price):,}/g.")
 
 
 def format_month_summary_msg(month_year: str, high: float, low: float, buys: list[dict] | None,
@@ -634,9 +617,8 @@ def process_gold_price(
     current_date: date | None = None,
     state: dict | None = None,
     monthly_amount: int = MONTHLY_AMOUNT,          # kept for compatibility (sum of the two buys)
-    avg_30d: float | None = None,                  # 22K average of the last AVG_DAYS days (today excluded)
-    below_avg_pct: float = BELOW_AVG_PCT,
-    deadline_day: int | None = None,               # legacy alias for the Buy 2 deadline
+    avg_30d: float | None = None,                  # 22K average of the last AVG_DAYS days (today excluded): info only
+    deadline_day: int | None = None,               # legacy alias for the Buy 2 day
     price_24k: float | None = None,
     rate_date: date | None = None,
     shop_accounts: list[int] | None = None,
@@ -644,7 +626,7 @@ def process_gold_price(
     buy_amounts: list[int] | None = None,
     buy1_deadline: int | None = None,
     buy2_deadline: int | None = None,
-    buy2_below_buy1_pct: float | None = None,
+    reminders: bool | None = None,                 # False: track buys silently (GOLD_BUY_REMINDERS=0)
     market: dict | None = None,                    # live Khazana / GOLDBEES extras for the price block
 ) -> tuple[dict, list[str]]:
     """
@@ -658,7 +640,7 @@ def process_gold_price(
     amounts = list(buy_amounts or BUY_AMOUNTS)
     d1_raw = int(buy1_deadline or BUY1_DEADLINE)
     d2_raw = int(buy2_deadline or deadline_day or BUY2_DEADLINE)
-    below_pct = float(BUY2_BELOW_BUY1_PCT if buy2_below_buy1_pct is None else buy2_below_buy1_pct)
+    reminders = BUY_REMINDERS if reminders is None else reminders
 
     now = current_date or today_ist()
     today_str = now.isoformat()
@@ -714,54 +696,35 @@ def process_gold_price(
         st["price_sum"] = float(st.get("price_sum", 0.0)) + today_price
         st["price_count"] = int(st.get("price_count", 0)) + 1
 
-    # --- 3. Buy rules -----------------------------------------------------------
+    # --- 3. Fixed buy days: the first rate day on/after the 15th (Buy 1) and the 28th (Buy 2) -------------------
     avg = float(avg_30d) if avg_30d is not None and is_valid_22k_price(avg_30d) else None
-    avg_level = avg * (1.0 - below_avg_pct / 100.0) if avg else None
-    is_below_avg = avg_level is not None and _lte(today_price, avg_level)
-    under_avg = (avg - today_price) / avg * 100.0 if avg else 0.0
-    avg_reason = (f"22K ₹{round(today_price):,}/g is {under_avg:.1f}% below its {AVG_DAYS}-day average "
-                  f"₹{round(avg):,}/g." if avg else "")
     if avg is not None:
         st["avg_30d"] = round(avg, 2)
 
     fired: list[int] = []
 
-    def _buy(n: int, reason_short: str, reason_long: str, deadline: bool) -> None:
+    def _buy(n: int, due: int) -> None:
         amt = amounts[n - 1]
-        icon = "⏰" if deadline else "🟢"
+        moved = "" if day == due else f" — moved from the {_ordinal(due)} (no IBJA rate that day)"
         messages.append(
-            f"{icon} GOLD BUY {n} of {len(amounts)} TODAY — ₹{amt:,}\n"
-            f"Reason: {reason_long}\n"
+            f"🗓️ GOLD BUY {n} of {len(amounts)} TODAY — ₹{amt:,} (fixed date: the {_ordinal(due)}{moved})\n"
+            f"For info: 22K ₹{round(today_price):,}/g · {avg_vs_text(today_price, avg)}\n"
             f"Decision: ✅ BUY TODAY — GOLDBEES before 3:30 PM, or pay ₹{amt:,} to the shop."
         )
-        buys.append({"date": today_str, "price": today_price, "reason": reason_short})
+        buys.append({"date": today_str, "price": today_price, "reason": "fixed date"})
         st["last_buy_date"] = today_str
         fired.append(n)
-        logger.info("GOLD BUY %d triggered (%s) at ₹%.2f", n, reason_short, today_price)
+        logger.info("GOLD BUY %d reminder (fixed date, the %s) at ₹%.2f", n, _ordinal(due), today_price)
 
     if st.get("last_buy_date") != today_str and len(buys) < len(amounts):
         n = len(buys) + 1
-        if n == 1:
-            if is_below_avg:
-                _buy(1, "below 30-day avg", avg_reason, False)
-            elif day >= d1:
-                _buy(1, "deadline", f"No dip in the 1st–{_ordinal(d1)} window; today is the Buy 1 deadline.", True)
-        else:                                         # Buy 2: any day after Buy 1 (same-day guarded above)
-            b1 = float(buys[0]["price"])
-            below_level = b1 * (1.0 - below_pct / 100.0)
-            under_b1 = (b1 - today_price) / b1 * 100.0
-            if _lte(today_price, below_level):
-                _buy(2, "below Buy 1", f"22K ₹{round(today_price):,}/g is {under_b1:.1f}% below your Buy 1 price "
-                                       f"₹{round(b1):,}/g.", False)
-            elif is_below_avg and _lte(today_price, b1):
-                _buy(2, "below 30-day avg", avg_reason + f" Not above your Buy 1 price ₹{round(b1):,}/g.", False)
-            elif day >= d2:
-                _buy(2, "deadline", f"No cheaper day since Buy 1 (by the {_ordinal(d2)}); "
-                                    f"today is the Buy 2 deadline.", True)
+        due = d1 if n == 1 else d2
+        if day >= due:
+            _buy(n, due)
     st["buys"] = buys
 
-    if fired:   # market-only copy for the shared channel: same rule (a buy day), no personal amounts
-        st["buy_event"] = {"date": today_str, "n": fired[-1], "deadline": buys[-1]["reason"] == "deadline"}
+    if fired and reminders:   # market-only copy for the shared channel: same rule (a buy day), no personal amounts
+        st["buy_event"] = {"date": today_str, "n": fired[-1], "deadline": True}
 
     st["yesterday_price"] = yesterday_price
     st["last_price"] = today_price
@@ -771,6 +734,8 @@ def process_gold_price(
     block_amounts = shop_accounts if shop_accounts is not None else amounts[:1]
     block = format_price_block(today_price, price_24k, rate_date, block_amounts, rate_source, market)
     messages = [m if m.startswith("⚠️") else f"{m}\n\n{block}" for m in messages]
+    if not reminders:
+        messages = []   # GOLD_BUY_REMINDERS=0: buys still tracked, nothing sent (errors are sent elsewhere)
     return st, messages
 
 
@@ -781,7 +746,7 @@ def process_gold_price(
 def _notify_no_rate(st: dict, today: date, reason: str) -> None:
     """One Telegram notice per day when there is no official IBJA AM rate — never a guessed price."""
     logger.warning("No official IBJA AM rate for %s: %s", today, reason)
-    if st.get("no_rate_notified") == today.isoformat():
+    if not BUY_REMINDERS or st.get("no_rate_notified") == today.isoformat():
         return
     if send_telegram(f"ℹ️ No official gold rate today ({today:%d %b}) — {reason}.\n"
                      "No buy decision today (no estimates are used). Checking again next working day; "
@@ -835,8 +800,8 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
         rate_date = today
         avg30 = avg_22k_30d(am_hist, today)
         if avg30 is None:
-            logger.warning("Fewer than 15 official AM rates in the last %d days — 30-day-average rule "
-                           "skipped today (Buy-1 price rule and deadlines still apply).", AVG_DAYS)
+            logger.warning("Fewer than 15 official AM rates in the last %d days — the reminder shows no "
+                           "30-day average today.", AVG_DAYS)
         if prev and st.get("last_check_date") != today.isoformat():
             # "Yesterday" = previous IBJA publishing day's official AM rate (not our sampling time)
             st["last_price"], st["last_check_date"] = prev[1], prev[0].isoformat()
@@ -878,7 +843,7 @@ def run_daily_check(dry_run: bool = False, simulated_price: float | None = None,
         # Market-only copy for the shared channel (no amounts or prices paid), only on buy days.
         n_days = sum(1 for d in am_hist if rate_date - timedelta(days=AVG_DAYS) <= d < rate_date)
         if share.post_once("gold", rate_date, share.gold_buy_headline(bev.get("deadline", False)) + "\n"
-                           + share.gold_message(rate_date, p24k, p22k, prev, avg30, AVG_DAYS, n_days, BELOW_AVG_PCT)):
+                           + share.gold_message(rate_date, p24k, p22k, prev, avg30, AVG_DAYS, n_days)):
             logger.info("Gold buy-day update posted to the shared channel.")
     return True
 
@@ -914,42 +879,16 @@ def run_test_suite() -> bool:
     return subprocess.call([sys.executable, "-m", "pytest", "-q", str(tests)]) == 0
 
 
-def simulate_dip() -> None:
-    """Test the buy alert with a simulated dip price."""
-    print("\n--- SIMULATING GOLD BUY ALERT ---")
-    st = load_state()
-    current_month_str = today_ist().strftime("%Y-%m")
-    
-    # Ensure baseline state has a month high to dip from
-    month_high = float(st.get("month_high", 13000.0))
-    if st.get("month") != current_month_str:
-        st["month"] = current_month_str
-        st["month_high"] = month_high
-        st["month_low"] = month_high
-        st["yesterday_price"] = month_high
-        st["buys"] = []
-        st["alerts_sent"] = ["start_of_month"]
-
-    # Simulate a price 4.0% below a 30-day average (exceeds the 3% threshold)
-    fake_dip_price = round(month_high * 0.96, 2)
-    print(f"Simulating dip: {AVG_DAYS}-day avg = ₹{round(month_high):,}/g -> Today = ₹{round(fake_dip_price):,}/g (-4.0%)")
-
-    # Run check logic with simulated price
-    updated_state, messages = process_gold_price(today_price=fake_dip_price, state=st, avg_30d=month_high)
-
-    print("\n" + "=" * 60)
-    print("  GOLD 22K SIMULATED DIP EVALUATION RESULT")
-    print("=" * 60)
-    print(f"  Simulated 22K Price: ₹{round(fake_dip_price):,}/g")
-    print(f"  Month High:          ₹{round(updated_state.get('month_high', month_high)):,}/g")
-    print(f"  Buys this month:     {len(updated_state.get('buys', []))}")
-    print(f"  Alerts Dispatched:   {len(messages)}")
-    print("=" * 60)
-
+def simulate_reminder() -> None:
+    """Show the buy reminder the 15th would send (fake price, nothing sent or saved)."""
+    print("\n--- SIMULATED GOLD BUY REMINDER (nothing sent, nothing saved) ---")
+    today = today_ist()
+    day15 = date(today.year, today.month, _buy_deadline(today, BUY1_DEADLINE))
+    st = {"month": today.strftime("%Y-%m"), "buys": [], "alerts_sent": []}
+    _st, messages = process_gold_price(today_price=12500.0, state=st, current_date=day15, avg_30d=12650.0,
+                                       reminders=True)
     for i, msg in enumerate(messages, 1):
-        print(f"\n[Generated Alert Message {i}]:")
-        print(msg)
-    print("\n(Simulated run completed — no actual state was written to disk)")
+        print(f"\n[Message {i}]:\n{msg}")
 
 
 # ---------------------------------------------------------------------------
@@ -960,15 +899,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Gold Price Alert Program (GE)")
     parser.add_argument("--check-now", action="store_true", help="Run daily price check immediately and exit")
     parser.add_argument("--test", action="store_true", help="Run test suite proving all alert types work with fake prices")
-    parser.add_argument("--simulate-dip", action="store_true", help="Simulate a dip buy alert with a fake low price")
+    parser.add_argument("--simulate-reminder", action="store_true", help="Show a sample buy reminder (fake price)")
     parser.add_argument("--dry-run", action="store_true", help="Fetch live price and evaluate without sending Telegram or saving state")
     args = parser.parse_args()
 
     if args.test:
         success = run_test_suite()
         sys.exit(0 if success else 1)
-    elif args.simulate_dip:
-        simulate_dip()
+    elif args.simulate_reminder:
+        simulate_reminder()
     elif args.check_now or args.dry_run:
         try:
             ok = run_daily_check(dry_run=args.dry_run)

@@ -99,12 +99,13 @@ class TestPriceBlock:
     def test_block_appended_to_alerts_not_summary(self):
         st = {"month": "2026-11", "month_high": 12000.0, "month_low": 11500.0, "bought_price": None,
               "alerts_sent": ["start_of_month"], "last_price": 11900.0, "last_check_date": "2026-11-09"}
-        _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 10), state=st,
-                                        price_24k=12770.0, rate_date=date(2026, 11, 10),
-                                        shop_accounts=[11000, 11000], avg_30d=12200.0)
-        assert msgs[0].startswith("🟢 GOLD BUY 1 of 2") and "🏪 Shop (22K): ₹11,000 → 0.940 g" in msgs[0]
+        _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 16), state=st,
+                                        price_24k=12770.0, rate_date=date(2026, 11, 16),
+                                        shop_accounts=[11000, 11000], avg_30d=12200.0, reminders=True)
+        assert msgs[0].startswith("🗓️ GOLD BUY 1 of 2") and "🏪 Shop (22K): ₹11,000 → 0.940 g" in msgs[0]
         old = dict(st, month="2026-10", buys=[])               # missed buys: short warning, no price block
-        _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 2), state=old, shop_accounts=[11000])
+        _, msgs = ga.process_gold_price(11700.0, current_date=date(2026, 11, 2), state=old, shop_accounts=[11000],
+                                        reminders=True)
         warn = [m for m in msgs if m.startswith("⚠️")]
         assert warn and "🏪" not in warn[0]
 
@@ -189,16 +190,11 @@ class TestAmHistory:
         assert list(st["am_history"]) == ["2026-12-01"]
 
 
-class TestTrigger:
-    def test_buy1_is_3pct_below_avg(self):
-        lvl, why = ga.next_buy_trigger([], 12000.0)
-        assert lvl == 11640.0 and "3% below 30-day avg" in why
-
-    def test_buy2_takes_higher_of_the_two_rules(self):
-        b = [{"price": 11474.8}]
-        assert ga.next_buy_trigger(b, 12000.0)[0] == 11474.8          # avg x 0.97 above Buy 1 -> Buy 1
-        assert abs(ga.next_buy_trigger(b, 11600.0)[0] - 11360.052) < 1e-6   # 1% below Buy 1 is higher
-        assert abs(ga.next_buy_trigger(b, None)[0] - 11360.052) < 1e-6
+class TestNextBuyDay:
+    def test_buy1_on_15th_buy2_on_28th(self):
+        assert ga.next_buy_day([], date(2026, 12, 3)) == (1, date(2026, 12, 15))
+        assert ga.next_buy_day([{"price": 11474.8}], date(2026, 12, 16)) == (2, date(2026, 12, 28))
+        assert ga.next_buy_day([{"price": 1}], date(2027, 2, 3)) == (2, date(2027, 2, 28))
 
 
 class TestNoEstimates:
@@ -249,8 +245,9 @@ class TestNoEstimates:
         assert ga.run_daily_check(current_date=date(2026, 12, 3))
         assert saved["last_price"] == 11543.9
         assert saved["avg_30d"] == ga.avg_22k_30d(pdf["am"], date(2026, 12, 3))
-        assert sent == []          # no buy due (Buy 2 waits below Buy 1): silent
-        st0 = dict(st, buys=[])                                     # same day with Buy 1 pending: buy message
+        assert sent == []          # no buy due (Buy 2 waits for the 28th): silent
+        st0 = dict(st, buys=[])                                     # Buy 1 day with Buy 1 pending: reminder
+        monkeypatch.setattr(ga, "BUY1_DEADLINE", 3)
         sent2, _ = self._setup(monkeypatch, lambda **k: rates, st0)
         assert ga.run_daily_check(current_date=date(2026, 12, 3))
         assert "IBJA AM, 03 Dec 2026" in sent2[0] and "Goodreturns" not in sent2[0]

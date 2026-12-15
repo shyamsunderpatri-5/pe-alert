@@ -1,4 +1,5 @@
-"""Regression tests for GE/gold_alert.py — two-buy monthly plan, idempotency, rollover, API sanity, IST."""
+"""Regression tests for GE/gold_alert.py — fixed-date two-buy plan (15th + 28th), idempotency, rollover, API sanity,
+IST, reminders on/off."""
 
 import json
 import sys
@@ -14,8 +15,7 @@ sys.path.insert(0, str(ROOT / "GE"))
 import gold_alert as ga  # noqa: E402
 
 # December 2026: 15th = Tuesday, 28th = Monday (no weekend shifts)
-KW = dict(below_avg_pct=3.0, buy_amounts=[11000, 11000],
-          buy1_deadline=15, buy2_deadline=28, buy2_below_buy1_pct=1.0)
+KW = dict(buy_amounts=[11000, 11000], buy1_deadline=15, buy2_deadline=28, reminders=True)
 
 
 def run(price, d, st, **over):
@@ -43,106 +43,114 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(ga, "send_telegram", MagicMock(return_value=True))
 
 
-# ---------------------------------------------------------------- Buy 1
+# ---------------------------------------------------------------- Buy 1 (15th)
 class TestBuy1:
-    def test_below_30d_avg_exact_boundary_triggers(self):
-        st, msgs = run(12610.0, date(2026, 12, 4), base_state(), avg_30d=13000.0)   # 13000 * 0.97
-        assert buys_in(msgs, 1) and "3.0% below its 30-day average ₹13,000/g" in buys_in(msgs, 1)[0]
-        assert st["buys"][0]["price"] == 12610.0 and st["buys"][0]["reason"] == "below 30-day avg"
+    @pytest.mark.parametrize("price,avg", [(11000.0, 13000.0), (14000.0, 13000.0), (12000.0, None)])
+    def test_no_buy_before_the_15th_whatever_the_price(self, price, avg):
+        for d in (1, 4, 14):
+            _, msgs = run(price, date(2026, 12, d), base_state(), avg_30d=avg)
+            assert msgs == []          # a "dip" no longer triggers anything
 
-    def test_just_above_avg_boundary_no_buy(self):
-        _, msgs = run(12610.01, date(2026, 12, 4), base_state(), avg_30d=13000.0)
-        assert msgs == []          # no buy situation: no message at all (no daily "NO BUY TODAY")
-
-    def test_first_of_month_buys_when_cheap_vs_last_30_days(self):
-        # 2026-12-01 real case: 22K 11,358.9 vs 30-day avg ~12,280 -> buy (old month-high rule could not)
-        st, msgs = run(11358.9, date(2026, 12, 1), {}, avg_30d=12280.0)
-        assert buys_in(msgs, 1) and "7.5% below its 30-day average" in buys_in(msgs, 1)[0]
-
-    def test_user_example_rebound_above_avg_no_buy(self):
-        # 20,000 -> 22,000 -> 21,000: old rule bought at 21,000 (4.5% below month high / 1-day fall)
-        st = base_state(month_high=22000.0, last_price=22000.0)
-        _, msgs = run(21000.0, date(2026, 12, 4), st, avg_30d=20800.0)
-        assert not buys_in(msgs, 1)
-
-    def test_one_day_fall_alone_no_longer_buys(self):
-        _, msgs = run(12870.0, date(2026, 12, 4), base_state(last_price=13000.0), avg_30d=12900.0)
-        assert not buys_in(msgs, 1)
-
-    def test_no_average_only_deadline(self):
-        st, msgs = run(10000.0, date(2026, 12, 4), base_state())
-        assert msgs == [] and st.get("zone") is None        # no average: no zone, quiet until the deadline
-
-    def test_deadline_15th_buys_whatever_price(self):
-        st, msgs = run(13100.0, date(2026, 12, 15), base_state(last_check_date="2026-12-14", last_price=13090.0))
+    def test_15th_buys_whatever_price(self):
+        st, msgs = run(13100.0, date(2026, 12, 15), base_state(last_check_date="2026-12-14", last_price=13090.0),
+                       avg_30d=12900.0)
         b = buys_in(msgs, 1)
-        assert b and b[0].startswith("⏰") and "Buy 1 deadline" in b[0]
-        assert st["buys"][0]["reason"] == "deadline"
+        assert len(msgs) == 1 and b and b[0].startswith("🗓️") and "(fixed date: the 15th)" in b[0]
+        assert "moved" not in b[0] and st["buys"][0]["reason"] == "fixed date"
 
-    def test_no_buy_before_deadline_without_dip(self):
-        _, msgs = run(12990.0, date(2026, 12, 14), base_state(last_check_date="2026-12-13"))
-        assert not buys_in(msgs, 1)
+    def test_reminder_shows_rate_and_30_day_average_for_info(self):
+        _, msgs = run(12500.0, date(2026, 12, 15), base_state(), avg_30d=12650.0)
+        m = buys_in(msgs, 1)[0]
+        assert "For info: 22K ₹12,500/g · 30-day average ₹12,650/g (today 1.2% below)" in m
+        _, msgs = run(12900.0, date(2026, 12, 15), base_state(), avg_30d=12650.0)
+        assert "(today 2.0% above)" in msgs[0]
+        _, msgs = run(12900.0, date(2026, 12, 15), base_state())
+        assert "30-day average: not enough official rates" in msgs[0]
 
-    def test_weekend_deadline_moves_to_friday(self):
-        # Nov 2026: 15th is Sunday -> Buy 1 deadline Fri 13th; 28th Saturday -> Fri 27th
-        assert ga._buy_deadline(date(2026, 11, 2), 15) == 13
-        assert ga._buy_deadline(date(2026, 11, 2), 28) == 27
-        assert ga._buy_deadline(date(2027, 2, 2), 28) == 26       # Feb 28 2027 is Sunday
+    def test_holiday_or_weekend_moves_forward_to_next_rate_day(self):
+        # Nov 2026: the 15th is a Sunday -> the job's next run with a rate is Mon 16th
+        st = base_state(month="2026-11", last_check_date="2026-11-13")
+        _, msgs = run(12000.0, date(2026, 11, 13), st)
+        assert msgs == []                                         # Friday before: not yet (no move back)
+        st2, msgs = run(12000.0, date(2026, 11, 16), dict(st, last_check_date="2026-11-13"))
+        assert buys_in(msgs, 1) and "moved from the 15th (no IBJA rate that day)" in msgs[0]
+
+    def test_fixed_day_never_moves_back(self):
+        assert ga._buy_deadline(date(2026, 11, 2), 15) == 15      # Sunday stays the 15th (moves forward at run)
+        assert ga._buy_deadline(date(2027, 2, 2), 28) == 28
+        assert ga._buy_deadline(date(2027, 2, 2), 30) == 28       # capped at month end
 
     def test_message_has_price_block_and_amount(self):
-        _, msgs = run(12805.0, date(2026, 12, 4), base_state(), price_24k=13980.0, rate_date=date(2026, 12, 4),
+        _, msgs = run(12805.0, date(2026, 12, 15), base_state(), price_24k=13980.0, rate_date=date(2026, 12, 15),
                       avg_30d=13300.0)
         m = buys_in(msgs, 1)[0]
         assert "— ₹11,000" in m and "GOLDBEES before 3:30 PM" in m
         assert "22K ₹12,805/g | 24K ₹13,980/g" in m and "₹11,000 → 0.859 g" in m
 
 
-# ---------------------------------------------------------------- Buy 2
+# ---------------------------------------------------------------- Buy 2 (28th)
 class TestBuy2:
-    def test_buy2_any_day_after_buy1_no_wait_for_16th(self):
-        st, msgs = run(12672.0, date(2026, 12, 5), one_buy(last_check_date="2026-12-04", last_price=12700.0))
-        assert buys_in(msgs, 2) and len(st["buys"]) == 2          # 12800 * 0.99, day after Buy 1
+    def test_no_buy2_between_buy1_and_28th_even_far_below_buy1(self):
+        st = one_buy(price=12800.0, d="2026-12-15", last_check_date="2026-12-15")
+        for d, price in ((16, 12000.0), (21, 11000.0), (27, 10000.0)):
+            st, msgs = run(price, date(2026, 12, d), st, avg_30d=13000.0)
+            assert msgs == []
 
-    def test_buy2_avg_rule_never_above_buy1(self):
-        # falling market: 30-day avg lags high, 11,700 is 3%+ below it but above Buy 1 11,475 -> wait
-        st = one_buy(price=11475.0, d="2026-12-01", last_check_date="2026-12-15", last_price=11650.0)
-        _, msgs = run(11700.0, date(2026, 12, 16), st, avg_30d=12100.0)
-        assert msgs == []           # 3.3% below avg but above Buy 1: no buy, so no message at all
-
-    def test_one_pct_below_buy1_triggers(self):
-        st, msgs = run(12672.0, date(2026, 12, 16), one_buy(last_check_date="2026-12-15", last_price=12700.0))
-        b = buys_in(msgs, 2)                                      # 12800 * 0.99 = 12672
-        assert b and "1.0% below your Buy 1 price ₹12,800/g" in b[0]
-        assert len(st["buys"]) == 2
-
-    def test_above_buy1_and_near_avg_does_not_trigger(self):
-        st = one_buy(price=12700.0, last_check_date="2026-12-17", last_price=12990.0)
-        _, msgs = run(12950.0, date(2026, 12, 18), st, avg_30d=13100.0)        # only 1.1% below avg
-        assert not buys_in(msgs, 2)
-
-    def test_three_pct_below_avg_triggers_buy2(self):
-        st = one_buy(price=12650.0, last_check_date="2026-12-17", last_price=12700.0)
-        _, msgs = run(12600.0, date(2026, 12, 18), st, avg_30d=13000.0)        # 3.1% below avg, <= Buy 1
-        assert buys_in(msgs, 2) and "below its 30-day average" in buys_in(msgs, 2)[0]
-
-    def test_deadline_28th(self):
-        st, msgs = run(13300.0, date(2026, 12, 28), one_buy(last_check_date="2026-12-24", last_price=13290.0))
+    def test_28th_buys(self):
+        st, msgs = run(13300.0, date(2026, 12, 28), one_buy(d="2026-12-15", last_check_date="2026-12-24"))
         b = buys_in(msgs, 2)
-        assert b and b[0].startswith("⏰") and "Buy 2 deadline" in b[0]
+        assert b and "(fixed date: the 28th)" in b[0] and len(st["buys"]) == 2
 
-    def test_both_done_then_quiet_status(self):
-        st = one_buy()
-        st["buys"].append({"date": "2026-12-20", "price": 12600.0, "reason": "below Buy 1"})
-        st.update(last_check_date="2026-12-21", last_buy_date="2026-12-20")
-        _, msgs = run(12000.0, date(2026, 12, 22), st)
-        assert msgs == []           # both done, no average/zone: quiet
+    def test_both_done_then_quiet(self):
+        st = one_buy(d="2026-12-15")
+        st["buys"].append({"date": "2026-12-28", "price": 12600.0, "reason": "fixed date"})
+        st.update(last_check_date="2026-12-28", last_buy_date="2026-12-28")
+        _, msgs = run(12000.0, date(2026, 12, 29), st)
+        assert msgs == []
 
     def test_buy1_late_then_buy2_not_same_day(self):
-        # Server was down until the 20th: Buy 1 fires (deadline passed), Buy 2 waits for another day
-        st, msgs = run(12990.0, date(2026, 12, 20), base_state(last_check_date="2026-12-19"))
+        # Server down until the 28th: Buy 1 fires that day, Buy 2 the next rate day
+        st, msgs = run(12990.0, date(2026, 12, 28), base_state(last_check_date="2026-12-14"))
         assert buys_in(msgs, 1) and not buys_in(msgs, 2)
-        st2, msgs2 = run(12990.0, date(2026, 12, 28), dict(st, last_check_date="2026-12-27"))
-        assert buys_in(msgs2, 2)
+        st2, msgs2 = run(12990.0, date(2026, 12, 29), dict(st, last_check_date="2026-12-28"))
+        assert buys_in(msgs2, 2) and "moved from the 28th" in msgs2[0]
+
+    def test_28th_with_no_rate_day_left_is_flagged_next_month(self):
+        # Feb 2027: the 28th is a Sunday, no IBJA day left -> the 1st of March flags the missed buy
+        st = one_buy(d="2027-02-15", month="2027-02", last_check_date="2027-02-26")
+        _, msgs = run(12000.0, date(2027, 2, 26), st)
+        assert msgs == []
+        _, msgs = run(12000.0, date(2027, 3, 1), dict(st, last_check_date="2027-02-26"))
+        assert any("⚠️ 1 gold buy(s) from February 2027" in m for m in msgs)
+
+
+# ---------------------------------------------------------------- reminders off (automatic ETF SIP)
+class TestRemindersOff:
+    def test_off_sends_nothing_but_tracks(self):
+        st, msgs = run(12000.0, date(2026, 12, 15), base_state(), reminders=False)
+        assert msgs == [] and len(st["buys"]) == 1 and "buy_event" not in st
+
+    def test_off_no_missed_buy_warning(self):
+        old = base_state(month="2026-11", buys=[], last_check_date="2026-11-26")
+        _, msgs = run(13000.0, date(2026, 12, 1), old, reminders=False)
+        assert msgs == []
+
+    def test_off_no_no_rate_notice_but_failure_alert_still_sent(self, monkeypatch):
+        monkeypatch.setattr(ga, "BUY_REMINDERS", False)
+        monkeypatch.setattr(ga, "save_state", lambda s: None)
+        ga._notify_no_rate({}, date(2026, 12, 25), "holiday")
+        assert not ga.send_telegram.called
+        monkeypatch.setattr(ga, "load_state", lambda: {})
+        monkeypatch.setattr(ga, "fetch_ibja_rates", MagicMock(side_effect=RuntimeError("site down")))
+        monkeypatch.setattr(ga, "_past_no_rate_time", lambda: False)
+        with pytest.raises(RuntimeError):
+            ga.run_daily_check()
+        assert "Gold rate check failed" in ga.send_telegram.call_args[0][0]
+
+    @pytest.mark.parametrize("v,on", [(None, True), ("", True), ("1", True), ("yes", True), ("0", False),
+                                      ("off", False), ("False", False)])
+    def test_env_switch(self, v, on):
+        assert ga._flag(v) is on
 
 
 # ---------------------------------------------------------------- same-day idempotency
@@ -158,7 +166,7 @@ class TestSameDayRerun:
         assert st3["yesterday_price"] == 12950.0
 
     def test_buy_not_duplicated_on_rerun(self):
-        d = date(2026, 12, 4)
+        d = date(2026, 12, 15)
         st1, m1 = run(12700.0, d, base_state(), avg_30d=13200.0)
         assert len(buys_in(m1, 1)) == 1
         _, m2 = run(12600.0, d, st1)
@@ -195,7 +203,9 @@ class TestRollover:
         assert msgs == []
 
     def test_summary_not_on_last_day(self):
-        _, msgs = run(12990.0, date(2026, 12, 31), one_buy(last_check_date="2026-12-30"))
+        st = one_buy(d="2026-12-15", last_check_date="2026-12-30")
+        st["buys"].append({"date": "2026-12-28", "price": 12600.0, "reason": "fixed date"})
+        _, msgs = run(12990.0, date(2026, 12, 31), st)
         assert not any("Gold month over" in m for m in msgs)
 
     def test_corrupt_state_backed_up(self, tmp_path):
@@ -244,14 +254,14 @@ class TestDelivery:
         monkeypatch.setattr(ga, "load_state", lambda: base_state())
         monkeypatch.setattr(ga, "save_state", lambda s: f.write_text(json.dumps(s)))
         ga.send_telegram.return_value = False
-        ok = ga.run_daily_check(simulated_price=12700.0, current_date=date(2026, 12, 4), simulated_avg=13200.0)
+        ok = ga.run_daily_check(simulated_price=12700.0, current_date=date(2026, 12, 15), simulated_avg=13200.0)
         assert ok is False and not f.exists()
 
     def test_state_saved_when_delivered(self, monkeypatch, tmp_path):
         f = tmp_path / "s.json"
         monkeypatch.setattr(ga, "load_state", lambda: base_state())
         monkeypatch.setattr(ga, "save_state", lambda s: f.write_text(json.dumps(s)))
-        ok = ga.run_daily_check(simulated_price=12700.0, current_date=date(2026, 12, 4), simulated_avg=13200.0)
+        ok = ga.run_daily_check(simulated_price=12700.0, current_date=date(2026, 12, 15), simulated_avg=13200.0)
         assert ok is True and json.loads(f.read_text())["buys"][0]["price"] == 12700.0
 
 
@@ -266,19 +276,25 @@ class TestTimezone:
 
 
 class TestOnlyBuyInstructions:
-    """The ONLY gold messages are buy instructions (dip or deadline) and the missed-buy warning."""
+    """The ONLY gold messages are the two fixed-date buy reminders and the missed-buy warning."""
 
-    def test_dip_without_a_pending_buy_sends_nothing(self):
-        st = one_buy(price=11000.0, d="2026-12-01")
-        for day_, price in ((7, 11620.0), (9, 11400.0), (16, 11610.0), (17, 11900.0)):
-            st, m = run(price, date(2026, 12, day_), st, avg_30d=12000.0)
+    def test_nothing_on_other_days(self):
+        st = base_state()
+        for d in range(1, 15):                          # before the 15th: silent, even on deep dips
+            st, m = run(12000.0 - d * 50, date(2026, 12, d), st, avg_30d=12500.0)
+            assert m == []
+        st, m = run(12000.0, date(2026, 12, 15), st, avg_30d=12500.0)
+        assert buys_in(m, 1)
+        for d in range(16, 28):                         # between the buys: silent
+            st, m = run(11000.0 - d * 50, date(2026, 12, d), st, avg_30d=12500.0)
+            assert m == []
+        st, m = run(12000.0, date(2026, 12, 28), st, avg_30d=12500.0)
+        assert buys_in(m, 2)
+        for d in (29, 30, 31):
+            st, m = run(12000.0, date(2026, 12, d), st)
             assert m == []
 
     def test_buy_day_records_event_for_shared_channel(self):
-        st, m = run(11600.0, date(2026, 12, 4), base_state(), avg_30d=12000.0)
+        st, m = run(11600.0, date(2026, 12, 15), base_state(), avg_30d=12000.0)
         assert len(m) == 1 and buys_in(m, 1)
-        assert st["buy_event"] == {"date": "2026-12-04", "n": 1, "deadline": False}
-
-    def test_deadline_buy_still_sent(self):
-        st, m = run(13000.0, date(2026, 12, 15), base_state(), avg_30d=12000.0)
-        assert len(m) == 1 and buys_in(m, 1) and st["buy_event"]["deadline"] is True
+        assert st["buy_event"] == {"date": "2026-12-15", "n": 1, "deadline": True}

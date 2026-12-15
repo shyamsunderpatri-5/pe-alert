@@ -134,7 +134,7 @@ def _pct(a: float, b: float) -> float:
 
 
 def gold_message(day: date, p24: float, p22: float, prev: tuple[date, float] | None,
-                 avg: float | None, avg_days: int, n_days: int, dip_pct: float) -> str:
+                 avg: float | None, avg_days: int, n_days: int) -> str:
     lines = [f"🪙 Gold — {day:%d %b %Y} (IBJA AM, official)",
              f"22K ₹{p22:,.2f}/g | 24K ₹{p24:,.2f}/g"]
     if prev:
@@ -143,16 +143,12 @@ def gold_message(day: date, p24: float, p22: float, prev: tuple[date, float] | N
     if avg:
         rel = (f"today {abs(_pct(p22, avg)):.2f}% below" if p22 <= avg else f"today {_pct(p22, avg):.2f}% above")
         lines.append(f"{avg_days}-day average (official AM, {n_days} trading days): ₹{avg:,.2f} — {rel}")
-        level = math.floor(avg * (1 - dip_pct / 100) * 100) / 100
-        hit = p22 <= level + 1e-9
-        lines.append(f"Dip level ({dip_pct:g}% below average): 22K ≤ ₹{level:,.2f} — "
-                     + ("✅ reached" if hit else f"not reached (₹{p22 - level:,.2f} above)"))
     lines += ["", FOOTER]
     return "\n".join(lines)
 
 
 def gold_buy_headline(deadline: bool) -> str:
-    return "⏰ Gold: planned deadline buy day" if deadline else "🟢 Gold: buy day (22K 3%+ below its 30-day average)"
+    return "🗓️ Gold: planned buy day (fixed dates: 15th and 28th)"
 
 
 def pe_buy_headline(step: float, pct: int) -> str:
