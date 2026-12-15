@@ -9,7 +9,8 @@ DISCLAIMER = "<i>Not investment advice. Based on historical patterns; can be wro
 TG_LIMIT = 4096
 ICON = {"STRONG APPLY": "🟢 STRONG APPLY", "APPLY": "🟢 APPLY", "APPLY SMALL": "🟡 APPLY SMALL", "AVOID": "🔴 AVOID",
         "NEUTRAL": "⚪ NEUTRAL (skip unless you want a small lottery ticket)", "PENDING": "⏳ VERDICT PENDING"}
-TREND_ARROW = {"rising": "↑ rising", "stable": "→ stable", "falling": "↓ falling", "falling sharply": "⇊ falling sharply"}
+TREND_ARROW = {"rising": "↑ rising", "stable": "→ stable", "falling": "↓ falling", "falling sharply": "⇊ falling sharply",
+               "falling from peak": "↘ falling from peak"}
 REGISTRARS = {
     "mufg": "https://in.mpms.mufg.com/Initial_Offer/public-issues.html",
     "link intime": "https://in.mpms.mufg.com/Initial_Offer/public-issues.html",
@@ -134,6 +135,8 @@ def _gmp_line(a: dict) -> str:
     g = p.get("gmp") or {}
     tr = a.get("gmp_trend")
     arrow = f" {TREND_ARROW[tr['dir']]}" if tr else ""
+    if tr and tr["dir"] == "falling from peak":
+        arrow = f" ↘ falling from peak ₹{tr['peak']:g}"
     hc = f" | After haircut: ~{p['gmp_after_haircut_pct']:.0f}%" if p.get("gmp_after_haircut_pct") is not None else ""
     if method == "manual":
         head = f"💹 GMP: ₹{g['value']:g} ({pct(g.get('pct'))}) <b>(manual, {e(_short_time(g.get('updated')))})</b>"
@@ -225,10 +228,12 @@ def _long_term_line(a: dict) -> str:
 
 
 def _flags_line(a: dict) -> str:
-    flags = a["red_flags"] + a.get("other_fails", [])
-    if not flags:
-        return "⚠️ Red flags: None"
-    return "⚠️ Red flags:\n" + "\n".join(f"  • {e(f)}" for f in flags[:6])
+    """Red flags = only the rules marked red_flag (they force AVOID); other failed rules are weak points."""
+    red, weak = a.get("red_flags") or [], a.get("other_fails") or []
+    out = ["⚠️ Red flags: None" if not red else "🚩 Red flags:\n" + "\n".join(f"  • {e(f)}" for f in red[:6])]
+    if weak:
+        out.append("⚠️ Weak points:\n" + "\n".join(f"  • {e(f)}" for f in weak[:6]))
+    return "\n".join(out)
 
 
 def _conf_line(a: dict) -> str:

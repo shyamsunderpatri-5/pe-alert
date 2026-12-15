@@ -152,3 +152,42 @@ def test_narrow_range_shows_paise_and_miss_size():
                                   {"base": 152.33, "low": 152.18, "high": 152.5, "verdict": "AVOID"})
     assert "range ₹152.18–₹152.50" in res and "outside range by 0.1% of issue price" in res
     assert "Closed N/A" in res
+
+
+def test_red_flags_and_weak_points_are_separate():
+    a = _a()
+    a = dict(a, red_flags=[], other_fails=["R9 OFS share: OFS 80% of the issue", "R14 Debt: debt/equity 1.4"])
+    text = messages.final_verdict(a)
+    assert "⚠️ Red flags: None" in text and "⚠️ Weak points:\n  • R9 OFS share" in text
+    a = dict(a, red_flags=["R20 Pledge: promoter shares are pledged"], other_fails=[])
+    text = messages.final_verdict(a)
+    assert "🚩 Red flags:\n  • R20 Pledge" in text and "Weak points" not in text
+
+
+def test_gmp_line_shows_falling_from_peak():
+    a = _a()
+    a = dict(a, gmp_trend={"dir": "falling from peak", "change_pct": 125.0, "first": 40, "last": 90, "days": 4,
+                           "peak": 120, "off_peak_pct": 25.0})
+    text = messages.final_verdict(a)
+    assert "falling from peak ₹120" in text and "rising" not in text.split("💹")[1].split("\n")[0]
+
+
+def test_verdict_backtest_built_when_missing(monkeypatch, tmp_path):
+    import json
+    from ipo import backtest
+    rows = [{"name": f"Co{i}", "symbol": f"CO{i}", "listing_date": "2025-06-01", "listing_gain_pct": g,
+             "qib": 20.0, "gmp_close_pct": 12.0, "gmp_eve_pct": 12.0, "gmp_pct": 12.0}
+            for i, g in enumerate([10, 5, -2, 8, 3])]
+    monkeypatch.setattr(backtest, "data_path", lambda *p: tmp_path.joinpath(*p))
+    (tmp_path / "backtest_dataset.json").write_text(json.dumps(rows), encoding="utf-8")
+    assert not (tmp_path / "calibration" / "verdict_stats.json").exists()
+    st = backtest.stats_for("APPLY", C, date(2026, 12, 15))
+    assert st and st["n"] == 5 and (tmp_path / "calibration" / "verdict_stats.json").exists()
+    # stale file (> 7 days) is rebuilt; fresh one is reused
+    old = json.loads((tmp_path / "calibration" / "verdict_stats.json").read_text())
+    old["built"], old["APPLY"]["n"] = "2026-11-01", 999
+    (tmp_path / "calibration" / "verdict_stats.json").write_text(json.dumps(old))
+    assert backtest.stats_for("APPLY", C, date(2026, 12, 15))["n"] == 5
+    old["built"] = "2026-12-14"
+    (tmp_path / "calibration" / "verdict_stats.json").write_text(json.dumps(old))
+    assert backtest.stats_for("APPLY", C, date(2026, 12, 15))["n"] == 999
