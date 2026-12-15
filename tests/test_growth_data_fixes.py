@@ -31,7 +31,7 @@ def test_quarter_equal_to_half_year_in_same_filing_is_rebuilt_from_cumulative():
 
 def test_genuine_quarter_equal_to_other_filing_value_is_kept():
     rows = [_p("2026-07-01", "2026-09-30", 3, 500, src="a.xml"), _p("2026-04-01", "2026-09-30", 6, 500, src="b.xml")]
-    q = [r for r in pit.view({"periods": rows}, None)["periods"] if r["months"] == 3]
+    q = [r for r in pit.view({"periods": rows}, None)["periods"] if r["months"] == 3 and r["end"] == "2026-09-30"]
     assert q[0]["revenue"] == 500 and not q[0].get("derived")
 
 

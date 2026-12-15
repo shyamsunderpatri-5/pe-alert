@@ -149,6 +149,14 @@ alert:
   step_after_days: 75
   step_pdf_max: 25                # announcements without text (press releases ...): PDFs read per company per check
 
+# Data-definition checks (growth/validate.py): run on every fetch and analysis; "block" stops the alert
+data_checks:
+  additivity_tol_pct: 2.0         # quarter + previous cumulative vs cumulative (same basis)
+  unit_jump_x: 20                 # quarter revenue 20x above/below the previous one = unit mix-up
+  restated_warn_pct: 10           # later filing changed revenue by >= 10% -> warning
+  restated_block_pct: 25          # >= 25% -> blocks the alert until confirmed
+  window_quarters: 8
+
 # ---------------------------------------------------------------------------
 # Sectors. India: NSE index "Industry" names. US: SIC ranges -> sector.
 # demand: which demand proof applies (rule 8). tailwind: structural tag for rule 9 (small weight).

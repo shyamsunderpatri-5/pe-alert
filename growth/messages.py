@@ -165,6 +165,12 @@ def full_report(a: dict, cfg: dict) -> str:
                 lines.append(f"{ICON[r['status']]} {r['id'][1:]}. {e(r['name'])}: {e(r['reason'])}")
     lines.append("\n<b>Hard filters</b>: " + (e("; ".join(a["hard_failed"])) if a["hard_failed"] else "all passed") +
                  (f" | not verified: {e(', '.join(a['hard_unknown']))}" if a["hard_unknown"] else ""))
+    dc = a.get("data_checks")
+    if dc is not None:
+        lines.append("\n<b>Data checks</b>: " + ("all passed" if not dc else
+                     ("✅ confirmed by you (data_verified) — " if a.get("data_verified") else "")))
+        for c in dc:
+            lines.append(f"{'⛔' if c['severity'] == 'block' else '⚠️'} {e(c['check'])}: {e(c['detail'])}")
     st = a.get("step")
     if st:
         label = {"acquisition": "🔴 acquisition/merger found — inorganic, blocked",

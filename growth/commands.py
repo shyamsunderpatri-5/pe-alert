@@ -18,7 +18,9 @@ HELP = ("🚀 <b>/growth</b> commands\n"
         "/growth accuracy — how past alerts did vs the index\n"
         "/growth approve — apply the backtest's PROPOSED weights/thresholds\n"
         "/growth verify SYMBOL note — OK a revenue jump as organic, after checking the evidence in /growth SYMBOL\n"
-        "/growth unverify SYMBOL — take that OK back")
+        "/growth unverify SYMBOL — take that OK back\n"
+        "/growth verifydata SYMBOL note — confirm figures a data check flagged (after checking the filing)\n"
+        "/growth unverifydata SYMBOL — take that back")
 
 
 def _market_of(sym: str) -> tuple[str, str]:
@@ -45,6 +47,28 @@ def _save_bot_manual(p: Path, raw: dict) -> None:
     tmp.write_text("# Written by /growth verify (Telegram). Same format as growth/manual_inputs.yaml.\n" +
                    yaml.safe_dump(raw, sort_keys=True, allow_unicode=True), encoding="utf-8")
     tmp.replace(p)
+
+
+def verify_data(args: list[str], today: date, from_owner: bool, undo: bool = False) -> str:
+    if not from_owner:
+        return "⛔ Works only in your private chat."
+    if len(args) < (2 if undo else 3):
+        return "Usage: /growth verifydata SYMBOL note | /growth unverifydata SYMBOL"
+    mkt, sym = _market_of(args[1])
+    p, raw = _bot_manual()
+    ent = raw.setdefault(mkt, {}).setdefault(sym, {})
+    if undo:
+        if ent.pop("data_verified", None) is None:
+            return f"{messages.e(sym)}: no data confirmation set from Telegram."
+        _save_bot_manual(p, raw)
+        return f"↩️ Removed the data confirmation for {messages.e(mkt)}:{messages.e(sym)} (from the next scan)."
+    note = " ".join(args[2:])[:200]
+    ent["data_verified"] = {"as_of": today.isoformat(), "note": note}
+    _save_bot_manual(p, raw)
+    dc = [c for c in (store.load_result(mkt, sym) or {}).get("data_checks") or [] if c["severity"] == "block"]
+    tail = (f"{len(dc)} blocking data check(s) will no longer block the alert." if dc else
+            "No blocking data check right now; the confirmation is kept.")
+    return f"✅ Saved: {messages.e(mkt)}:{messages.e(sym)} figures confirmed ({messages.e(note)}).\n{tail}\nTakes effect at the next scan."
 
 
 def verify(args: list[str], today: date, from_owner: bool) -> str:
@@ -106,6 +130,10 @@ def handle(text: str, today: date, from_owner: bool = False) -> list[str]:
         return [verify(args, today, from_owner)]
     if a0 == "unverify":
         return [unverify(args, from_owner)]
+    if a0 == "verifydata":
+        return [verify_data(args, today, from_owner)]
+    if a0 == "unverifydata":
+        return [verify_data(args, today, from_owner, undo=True)]
     if a0 == "approve":
         prop = backtest.approve()
         if not prop:

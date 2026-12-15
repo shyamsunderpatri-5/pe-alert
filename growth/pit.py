@@ -49,10 +49,12 @@ def view(facts: dict, as_of: date | None) -> dict:
                 best[k] = r
         rows = list(best.values())
         if kind == "periods":
-            rows = fill_quarters(one_basis(drop_cumulative_copies(rows)))
+            rows = one_basis(fill_quarters(drop_cumulative_copies(rows)))  # rebuild within each basis first
         sort_key = (lambda r: (r.get("end") or "", r.get("months") or 0)) if kind == "periods" else \
             (lambda r: r.get("date") or r.get("filed") or "")
         out[kind] = sorted(rows, key=sort_key)
+    from .validate import restatements
+    out["restatements"] = restatements(facts.get("periods") or [], cut)
     out["as_of"] = cut
     filed = [str(r.get("filed"))[:10] for kind in ("periods", "balance", "holdings") for r in out[kind] if r.get("filed")]
     out["data_date"] = max(filed) if filed else None
@@ -95,14 +97,15 @@ def one_basis(rows: list[dict], recent: int = 8) -> list[dict]:
 def fill_quarters(rows: list[dict]) -> list[dict]:
     """A quarter missing (or dropped above) is rebuilt as cumulative(n) - cumulative(n-3) of the same financial
     year (6m - Q1, 9m - 6m, 12m - 9m). Filed = the later of the two filings, so it is never visible earlier."""
-    have = {(r["end"], r.get("months")) for r in rows}
-    idx = {(r.get("start"), r["end"], r.get("months")): r for r in rows}
+    have = {(r["end"], r.get("months"), r.get("basis")) for r in rows}
+    idx = {(r.get("start"), r["end"], r.get("months"), r.get("basis")): r for r in rows}
     out = list(rows)
     for r in rows:
         m = r.get("months") or 0
-        if m <= 3 or (r["end"], 3) in have:
+        if m <= 3 or (r["end"], 3, r.get("basis")) in have:
             continue
-        prev = next((p for (s, e, pm), p in idx.items() if s == r.get("start") and pm == m - 3 and e < r["end"]), None)
+        prev = next((p for (s, e, pm, b), p in idx.items() if s == r.get("start") and pm == m - 3 and e < r["end"]
+                     and b == r.get("basis")), None)
         if prev is None:
             continue
         q = {"start": prev["end"], "end": r["end"], "months": 3, "basis": r.get("basis"), "derived": True,
@@ -111,5 +114,24 @@ def fill_quarters(rows: list[dict]) -> list[dict]:
             a, b = r.get(k), prev.get(k)
             q[k] = None if a is None or b is None else a - b
         out.append(q)
-        have.add((r["end"], 3))
+        have.add((r["end"], 3, r.get("basis")))
+    # backwards: first quarter of the year missing, half-year and second quarter filed -> Q1 = H1 - Q2
+    from datetime import date as _date, timedelta as _td
+    for r in list(out):
+        if r.get("months") != 6 or r.get("derived"):
+            continue
+        q2 = next((x for x in out if x.get("months") == 3 and x["end"] == r["end"] and x.get("basis") == r.get("basis")
+                   and not x.get("derived")), None)
+        if not q2 or not q2.get("start"):
+            continue
+        q1_end = (_date.fromisoformat(q2["start"]) - _td(days=1)).isoformat()
+        if (q1_end, 3, r.get("basis")) in have:
+            continue
+        q = {"start": r.get("start"), "end": q1_end, "months": 3, "basis": r.get("basis"), "derived": True,
+             "filed": max(str(r.get("filed")), str(q2.get("filed"))), "src": r.get("src")}
+        for k in FIELDS:
+            a, b = r.get(k), q2.get(k)
+            q[k] = None if a is None or b is None else a - b
+        out.append(q)
+        have.add((q1_end, 3, r.get("basis")))
     return out

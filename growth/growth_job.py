@@ -390,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"pool: {len(pool)} stocks passed the price + liquidity screen on at least one of {len(dates)} dates")
         if a.pit_fill:
             f = GrowthFetcher(cfg, data_path("cache", "x").parent)
-            budget = pipeline.Budget(a.seconds or 7200, cfg["limits"]["memory_soft_mb"] * 4)
+            budget = pipeline.Budget(a.seconds or 7200, cfg["limits"]["memory_soft_mb"])
             f.deadline = budget.end
             lists = pipeline.lists_in(f, cfg)
             comps = {c["symbol"]: c for c in lists["companies"]}

@@ -70,6 +70,10 @@ def qualify(a: dict, cfg: dict) -> tuple[bool, list[str]]:
         why.append(f"{len(a['red_flags'])} red flag(s)")
     if a["confidence"] not in A["confidence_allowed"]:
         why.append(f"confidence {a['confidence']}")
+    blocks = [c for c in a.get("data_checks") or [] if c["severity"] == "block"]
+    if blocks and not a.get("data_verified"):
+        why.append("data check failed: " + "; ".join(f"{c['check']} ({c['period']})" for c in blocks) +
+                   " — fix or confirm (/growth verifydata SYMBOL note)")
     st = a.get("step")
     if st and not a.get("step_verified"):
         head = f"revenue step change +{st['jump']:.0f}% in one quarter ({st['quarter']})"
@@ -107,9 +111,12 @@ def analyze(view: dict, prices: list, index_prices: list, info: dict, ctx: dict,
         "hard_failed": failed, "hard_unknown": unknown, "red_flags": info["red_flags"],
         "risks": info.get("risks") or [],
     }
+    from . import validate
+    a["data_checks"] = validate.run(view, cfg)
     a["step"] = rl.step_check(m, view, as_of, cfg, bool(info.get("events_checked")))
     # an acquisition stays blocked even with a manual OK (inorganic growth is not what this scanner looks for)
     own = manual if manual is not None else (m.get("manual") or {})  # this company's manual_inputs entry
+    a["data_verified"] = rl._manual_ok(own.get("data_verified"), as_of.isoformat())
     a["step_verified"] = rl._manual_ok(own.get("step_verified"), as_of.isoformat()) and \
         not (a["step"] and a["step"]["status"] == "acquisition")
     a["confidence"], a["data_share"] = confidence(results, cats, unknown, cfg)
