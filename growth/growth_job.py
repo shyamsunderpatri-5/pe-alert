@@ -55,6 +55,19 @@ def send(text: str, alert_id: str, dry_run: bool) -> bool:
     return ok
 
 
+def share_buy(alert_id: str, text: str, dry_run: bool) -> None:
+    """Buy alerts (🚀, compounders) also go to the shared channel, same format and disclaimer. Never the first
+    report (top-10 lists) and never FAILED alerts: those stay in the private chat."""
+    sys.path.insert(0, str(_ROOT / "GE"))
+    import share  # noqa: PLC0415  (GE/share.py: shared channel registry + sender)
+
+    if dry_run:
+        state = "connected" if share.channel() else "NOT connected (would be skipped)"
+        print(f"\n----- [DRY RUN -> shared channel, {state}] {alert_id} -----\n(same message as above)\n")
+        return
+    logger.info("alert %s shared channel posted=%s", alert_id, share.post_alert(alert_id, text))
+
+
 def fail_alert(reason: str, dry_run: bool) -> None:
     now = now_ist()
     logger.error("Growth job FAILED: %s", reason)
@@ -93,8 +106,10 @@ def process_alerts(results: list[dict], cfg: dict, initial_done: bool, dry_run: 
             prev = comps.get(a["key"], {})
             if a["qualified"] and not prev.get("qualified"):
                 aid = f"alert:{a['key']}:{now.date()}"
-                if send(messages.alert(a, bt, cfg, now), aid, dry_run):
+                text = messages.alert(a, bt, cfg, now)
+                if send(text, aid, dry_run):
                     sent.append(aid)
+                    share_buy(aid, text, dry_run)
                     if not dry_run:
                         comps[a["key"]] = {"qualified": True, "alerted_at": now.isoformat(), "via": "alert",
                                            "n_alerts": prev.get("n_alerts", 0) + 1}

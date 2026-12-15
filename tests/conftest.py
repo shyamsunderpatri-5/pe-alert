@@ -32,3 +32,12 @@ def _growth_data_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(growth.config, "DATA_DIR", tmp_path / "growth_data")
     monkeypatch.delenv("SEC_USER_AGENT", raising=False)
     monkeypatch.delenv("MASSIVE_API_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_shared_channel(monkeypatch, tmp_path):
+    """No test ever posts to the real shared channel (the server's tests run with the real bot token in .env)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "GE"))
+    import share
+    monkeypatch.setattr(share, "SHARE_FILE", tmp_path / "share.json")
+    monkeypatch.setattr(share.requests, "post", lambda *a, **k: pytest.fail("network call to Telegram in a test"))
