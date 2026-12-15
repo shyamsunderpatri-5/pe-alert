@@ -9,6 +9,11 @@ mkdir -p "$DATA/logs"
 # gold and PE are NEVER skipped because of it: runjob waits for the lock (at most $1 seconds) and runs the job
 # holding it; if the wait runs out, it logs that and runs the job anyway. bot and watch don't take it.
 JOBS_LOCK="${JOBS_LOCK:-/tmp/jobs.lock}"
+# While the growth backtest fill (growth-pit, 03:00-08:30, holds the jobs lock) is still going, the growth scan and
+# growth backtest are paused: they would wait an hour for the lock and fail. Paused = success ping, no false alert.
+# The fill ends for good when the pool is complete or after 21 nights (DONE marker), and they resume by themselves.
+PIT_DATA="${PIT_DATA:-$HOME/growth-pit-data}"
+pit_fill_running() { [ -d "$PIT_DATA" ] && [ ! -f "$PIT_DATA/DONE" ]; }
 # Dead-man's switch (deploy/healthchecks.yaml): each job pings healthchecks.io at start and with its exit code,
 # and cron pings "server" every 10 min. A missing or failed ping makes healthchecks.io alert you, so silence
 # from the bot means "no buy", never "server dead". The key is read from .env and never echoed or logged;
@@ -53,11 +58,13 @@ case "$1" in
   # so it never overlaps gold/PE/IPO; stops itself by 08:15 IST (growth_config.yaml), timeout is only a backstop.
   # Telegram ONLY for the one-time first report (private), a newly qualifying company (private + shared channel),
   # and "Growth job FAILED" (private).
-  growth) cd "$APP" && hcjob growth flock -n -E 0 /tmp/growth.lock flock -w 3600 "$JOBS_LOCK" nice -n 15 timeout -k 60 14400 "$PY" -m growth.growth_job --night >> "$DATA/logs/growth.log" 2>&1 ;;
+  growth)
+    if pit_fill_running; then echo "$(date '+%F %T') growth scan paused: backtest fill running" >> "$DATA/logs/growth.log"; hc growth 0; exit 0; fi
+    cd "$APP" && hcjob growth flock -n -E 0 /tmp/growth.lock flock -w 3600 "$JOBS_LOCK" nice -n 15 timeout -k 60 14400 "$PY" -m growth.growth_job --night >> "$DATA/logs/growth.log" 2>&1 ;;
   # growth-backtest: point-in-time backtest -> PROPOSAL only (applied by /growth approve). Sends nothing.
   # Cron starts it every Sunday; it runs on the first Sunday of the month only (other Sundays: success, no work).
   growth-backtest)
-    if [ "$(date +%d)" -gt 7 ]; then hc growth-backtest 0; exit 0; fi
+    if [ "$(date +%d)" -gt 7 ] || pit_fill_running; then hc growth-backtest 0; exit 0; fi
     cd "$APP" && hcjob growth-backtest flock -n -E 0 /tmp/growth.lock flock -w 3600 "$JOBS_LOCK" nice -n 15 timeout -k 60 12600 "$PY" -m growth.growth_job --backtest >> "$DATA/logs/growth.log" 2>&1 ;;
   # heartbeat: proves the server and cron are alive (healthchecks.io alerts if it stops)
   heartbeat) hc server ;;
