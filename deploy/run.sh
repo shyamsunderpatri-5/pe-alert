@@ -11,9 +11,10 @@ mkdir -p "$DATA/logs"
 JOBS_LOCK="${JOBS_LOCK:-/tmp/jobs.lock}"
 # While the growth backtest fill (growth-pit, 03:00-08:30, holds the jobs lock) is still going, the growth scan and
 # growth backtest are paused: they would wait an hour for the lock and fail. Paused = success ping, no false alert.
-# The fill ends for good when the pool is complete or after 21 nights (DONE marker), and they resume by themselves.
+# The fill ends for good when the pool is complete or after 21 nights (DONE marker); the next night the same slot
+# runs the backtest report (auto_backtest.done when sent), and only then do they resume by themselves.
 PIT_DATA="${PIT_DATA:-$HOME/growth-pit-data}"
-pit_fill_running() { [ -d "$PIT_DATA" ] && [ ! -f "$PIT_DATA/DONE" ]; }
+pit_fill_running() { [ -d "$PIT_DATA" ] && { [ ! -f "$PIT_DATA/DONE" ] || [ ! -f "$PIT_DATA/auto_backtest.done" ]; }; }
 # Dead-man's switch (deploy/healthchecks.yaml): each job pings healthchecks.io at start and with its exit code,
 # and cron pings "server" every 10 min. A missing or failed ping makes healthchecks.io alert you, so silence
 # from the bot means "no buy", never "server dead". The key is read from .env and never echoed or logged;

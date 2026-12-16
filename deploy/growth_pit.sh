@@ -11,7 +11,32 @@ export GROWTH_DATA_DIR="$PIT_DATA" TZ=Asia/Kolkata
 log() { echo "$(date '+%F %T') $*" >> "$PIT_DATA/nightly.log"; }
 
 [ -d "$PIT_APP/growth" ] && [ -d "$PIT_DATA" ] || exit 0
-[ -f "$PIT_DATA/DONE" ] && exit 0
+if [ -f "$PIT_DATA/DONE" ]; then
+  # The night AFTER the fill finished: the walk-forward backtest + ONE Telegram report (growth/auto_backtest.py),
+  # run with the deployed code (~/app) on the fill's data. It never switches alerts on (/growth approve does).
+  # auto_backtest.done (written by the job after sending) ends this for good; after 3 failed tries it gives up.
+  APP="${APP:-$HOME/app}"; LIVE_DIR="${GROWTH_LIVE_DIR:-$HOME/data/growth}"; MAX_TRIES="${AUTO_MAX_TRIES:-3}"
+  [ -f "$PIT_DATA/auto_backtest.done" ] && exit 0
+  [ "$(date -r "$PIT_DATA/DONE" +%F)" \< "$(date +%F)" ] || exit 0
+  tries=$(cat "$PIT_DATA/auto_tries" 2>/dev/null || echo 0)
+  case "$tries" in ''|*[!0-9]*) tries=0 ;; esac
+  if [ "$tries" -ge "$MAX_TRIES" ]; then
+    echo "gave up after $tries failed tries $(date +%F)" > "$PIT_DATA/auto_backtest.done"
+    log "backtest report: gave up after $tries failed tries"; exit 0
+  fi
+  end="${PIT_END_EPOCH:-$(date -d "today $END_AT" +%s)}"
+  log "backtest report (try $((tries + 1)) of $MAX_TRIES): waiting for the jobs lock"
+  flock -n -E 0 "$PIT_LOCK" flock -w 3600 "$JOBS_LOCK" sh -c '
+    left=$(( '"$end"' - $(date +%s) - 120 ))
+    [ "$left" -gt 1800 ] || { echo "too little time left before '"$END_AT"' - skipped"; exit 0; }
+    echo "$(( '"$tries"' + 1 ))" > "'"$PIT_DATA"'/auto_tries"
+    ulimit -v '"$MEM_KB"'
+    cd "'"$APP"'" && exec nice -n 15 ionice -c3 timeout -k 60 "$left" "'"$PY"'" -m growth.growth_job --pit-auto --live-dir "'"$LIVE_DIR"'"
+  ' >> "$PIT_DATA/nightly.log" 2>&1
+  rc=$?
+  log "backtest report done (exit $rc)"
+  exit "$rc"
+fi
 nights=$(cat "$PIT_DATA/nights" 2>/dev/null || echo 0)
 case "$nights" in ''|*[!0-9]*) nights=0 ;; esac
 if [ "$nights" -ge "$MAX_NIGHTS" ]; then

@@ -195,7 +195,12 @@ def build_proposal(summaries: dict, proposals: dict, cfg: dict) -> dict:
     if thr:
         overrides["alert"] = {"overall_min": max(thr)}
     prop = {"proposed_at": now_ist().isoformat(), "overrides": overrides, "summaries": summaries, "detail": proposals}
-    store.save_json("proposal.json", prop)
+    # The point-in-time walk-forward verdict (auto_backtest) owns proposal.json: this backtest runs on today's
+    # universe (survivor-biased), so it must never replace that verdict behind /growth approve.
+    if (store.load_json("proposal.json", None) or {}).get("source") == "pit_walk_forward":
+        store.save_json("proposal_monthly.json", prop)
+    else:
+        store.save_json("proposal.json", prop)
     store.save_json("backtest_summary.json", {m: s for m, s in summaries.items()})
     return prop
 
