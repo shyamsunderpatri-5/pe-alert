@@ -96,6 +96,7 @@ sources:
   ipowatch:                        # second GMP source
     live: "https://ipowatch.in/ipo-grey-market-premium-latest-ipo-gmp/"
   ipocentral:                      # optional third GMP source (blocks automated clients with HTTP 403 as of 2026-12-14)
+    enabled: false                 # off 2026-12-17: 403 on every run; true to fetch it again
     home: "https://ipocentral.in/"
   rhp_parse: true                 # download the RHP from NSE and extract cash flow / pledge / litigation / RPT
 

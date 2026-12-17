@@ -48,6 +48,9 @@ def parse_ipo(page: str) -> dict:
 
 
 def index(f: Fetcher, cfg: dict) -> dict[str, str]:
+    """{} without any request when sources.ipocentral.enabled is false (no index -> no per-IPO page fetches)."""
+    if not cfg["sources"]["ipocentral"].get("enabled", True):
+        return {}
     return parse_index(f.get(cfg["sources"]["ipocentral"]["home"], SRC, "ipocentral"))
 
 
