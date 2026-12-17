@@ -121,6 +121,19 @@ def test_ipocentral_gmp_table():
     assert p["revenue"] == [599.5, 771.61, 1093.72] and p["fy_labels"] == ["FY24", "FY25", "FY26"]
 
 
+def test_ipocentral_disabled_makes_no_request():
+    class NoFetch:
+        def get(self, *a, **k):
+            raise AssertionError("ipocentral fetched while disabled")
+    c = {"sources": {"ipocentral": {"enabled": False, "home": "https://ipocentral.in/"}}}
+    assert ipocentral.index(NoFetch(), c) == {}
+
+
+def test_ipocentral_disabled_in_shipped_config():
+    from ipo.config import load_config
+    assert load_config()["sources"]["ipocentral"]["enabled"] is False
+
+
 # RHP -----------------------------------------------------------------------------
 def test_rhp_extractors_on_real_excerpt():
     t = fixture("rhp_excerpt.txt")

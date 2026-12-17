@@ -179,6 +179,10 @@ def test_growth_scan_runs_when_fill_done_or_absent(tmp_path):
     pit.mkdir()
     (pit / "DONE").write_text("pool complete\n")
     env["PIT_DATA"] = str(pit)
+    assert _run(env, "growth").returncode == 0                       # fill done, backtest report not sent yet
+    assert log.read_text().split() == ["https://hc-ping.com/k3y/growth/0"]
+    log.unlink()
+    (pit / "auto_backtest.done").write_text("{}\n")
     assert _run(env, "growth").returncode == 0
     assert sorted(log.read_text().split()) == ["https://hc-ping.com/k3y/growth/0", "https://hc-ping.com/k3y/growth/start"]
     log.unlink()
@@ -248,3 +252,38 @@ def test_growth_pit_failure_reported(tmp_path):
     env, data = _pit_sandbox(tmp_path, py_exit=1)
     assert _run(env, "growth-pit").returncode == 1
     assert "https://hc-ping.com/k3y/growth-pit/1" in (tmp_path / "curl.log").read_text().split()
+
+
+# ---- the night after DONE: walk-forward backtest report (growth/auto_backtest.py) -------------------------------------
+def _done_yesterday(data: Path) -> None:
+    import time
+    (data / "DONE").write_text("pool complete\n")
+    t = time.time() - 86400
+    os.utime(data / "DONE", (t, t))
+
+
+@needs_shell
+def test_growth_pit_runs_backtest_report_the_night_after_done(tmp_path):
+    env, data = _pit_sandbox(tmp_path)
+    (data / "DONE").write_text("pool complete\n")                   # finished today: nothing yet
+    assert _run(env, "growth-pit").returncode == 0 and not (data / "py_args").exists()
+    _done_yesterday(data)
+    assert _run(env, "growth-pit").returncode == 0
+    args = (data / "py_args").read_text()
+    assert "-m growth.growth_job --pit-auto --live-dir" in args and args.strip().endswith("/data/growth")
+    assert "--pit-fill" not in args and (data / "auto_tries").read_text().strip() == "1"
+    (data / "auto_backtest.done").write_text("{}\n")                # sent: never again
+    (data / "py_args").unlink()
+    assert _run(env, "growth-pit").returncode == 0 and not (data / "py_args").exists()
+
+
+@needs_shell
+def test_growth_pit_backtest_report_failure_retries_then_gives_up(tmp_path):
+    env, data = _pit_sandbox(tmp_path, py_exit=1)
+    _done_yesterday(data)
+    for i in (1, 2, 3):
+        assert _run(env, "growth-pit").returncode == 1
+        assert (data / "auto_tries").read_text().strip() == str(i)
+    (data / "py_args").unlink()
+    assert _run(env, "growth-pit").returncode == 0 and not (data / "py_args").exists()
+    assert "gave up after 3" in (data / "auto_backtest.done").read_text()

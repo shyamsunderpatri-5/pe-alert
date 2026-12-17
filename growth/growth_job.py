@@ -6,6 +6,7 @@
   python -m growth.growth_job --dry-run --symbols IN:KAYNES,US:CRWD
   python -m growth.growth_job --report KAYNES         # rule-by-rule report (stored result)
   python -m growth.growth_job --backtest [--market IN]  # point-in-time backtest -> PROPOSAL (never applied)
+  python -m growth.growth_job --pit-auto --live-dir ~/data/growth   # after the fill: ONE backtest report (Telegram)
   python -m growth.growth_job --approve               # same as /growth approve
   python -m growth.growth_job --dry-run --sample IN=40 --history-quarters 40 --price-days-in 3100   # backtest prep
   python -m growth.growth_job --accuracy
@@ -349,6 +350,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pit-pool", action="store_true", help="build the point-in-time backtest pool (India)")
     ap.add_argument("--pit-fill", action="store_true", help="fetch filing history for pool stocks (resumable)")
     ap.add_argument("--pit-backtest", action="store_true", help="India backtest on the point-in-time universe + analysis")
+    ap.add_argument("--pit-auto", action="store_true",
+                    help="the night after the fill is DONE: walk-forward backtest + ONE Telegram report (growth_pit.sh)")
+    ap.add_argument("--live-dir", help="live growth data folder for proposal.json (applied only by /growth approve)")
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # dry-run messages contain emoji (Windows consoles are not UTF-8)
         try:
@@ -400,6 +404,20 @@ def main(argv: list[str] | None = None) -> int:
         if a.pit_backtest:
             rows = backtest.run(cfg, "IN", today, pipeline.load_manual(), pit=True)
             print(bt_analysis.report(rows, cfg, pit_universe.coverage(dates)))
+        print(f"peak memory: {pipeline.peak_mb():.0f} MB")
+        return 0
+    if a.pit_auto:
+        from . import auto_backtest
+        ok, why = auto_backtest.due(today)
+        if not ok and not a.dry_run:
+            print(f"backtest report not due: {why}")
+            return 0
+        try:
+            print(auto_backtest.run(cfg, today, a.dry_run, Path(a.live_dir) if a.live_dir else None, send))
+        except Exception as exc:
+            traceback.print_exc()
+            fail_alert(f"backtest report: {type(exc).__name__}: {exc}", a.dry_run)
+            return 1
         print(f"peak memory: {pipeline.peak_mb():.0f} MB")
         return 0
     if a.backtest:

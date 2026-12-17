@@ -146,7 +146,7 @@ def test_walk_forward_trains_only_on_early_dates_and_gates_alerts():
     assert wf["test_alert"]["n"] > 0 and wf["passes"] is True
     noise = _rows(n_dates=28, signal="growth")
     for r in noise:  # returns unrelated to any score
-        r["fwd"]["h1"]["ret"] = random.Random(hash(r["symbol"] + r["date"])).gauss(0, 15)
+        r["fwd"]["h1"]["ret"] = random.Random(r["symbol"] + r["date"]).gauss(0, 15)
     ba.add_universe_excess(noise, [1])
     assert ba.walk_forward(noise, CFG)["passes"] is False
 
