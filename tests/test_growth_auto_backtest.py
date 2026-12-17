@@ -23,7 +23,7 @@ TODAY = date(2026, 12, 20)
 
 def _noise(rows):
     for r in rows:
-        r["fwd"]["h1"]["ret"] = random.Random(hash(r["symbol"] + r["date"])).gauss(0, 15)
+        r["fwd"]["h1"]["ret"] = random.Random(r["symbol"] + r["date"]).gauss(0, 15)
     return rows
 
 
