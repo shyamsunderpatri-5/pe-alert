@@ -59,7 +59,7 @@ def test_manual_gmp_is_marked():
 
 
 def test_no_gmp_says_how_to_enter_it():
-    assert "/ipo gmp &lt;name&gt; &lt;value&gt;" in messages.final_verdict(_a(gmp={}))
+    assert "/ipo gmp &lt;name&gt; &lt;value&gt;" in messages.final_verdict(_a(gmp={}, subscription={"qib": 20.0}))
 
 
 def test_avoid_and_red_flags_listed():

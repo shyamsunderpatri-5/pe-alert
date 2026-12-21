@@ -7,7 +7,8 @@ from datetime import date
 
 DISCLAIMER = "<i>Not investment advice. Based on historical patterns; can be wrong.</i>"
 TG_LIMIT = 4096
-ICON = {"STRONG APPLY": "🟢 STRONG APPLY", "APPLY": "🟢 APPLY", "APPLY SMALL": "🟡 APPLY SMALL", "AVOID": "🔴 AVOID",
+ICON = {"STRONG APPLY": "🟢 STRONG APPLY", "APPLY": "🟢 APPLY", "APPLY (QIB-only)": "🟢 APPLY (QIB-only)",
+        "APPLY SMALL": "🟡 APPLY SMALL", "AVOID": "🔴 AVOID",
         "NEUTRAL": "⚪ NEUTRAL (skip unless you want a small lottery ticket)", "PENDING": "⏳ VERDICT PENDING"}
 TREND_ARROW = {"rising": "↑ rising", "stable": "→ stable", "falling": "↓ falling", "falling sharply": "⇊ falling sharply",
                "falling from peak": "↘ falling from peak"}
@@ -248,7 +249,8 @@ def _scores_line(a: dict) -> str:
 
 
 # After bidding closes nobody can apply any more: say how listing looks, not what to do.
-OUTLOOK = {"STRONG APPLY": "🟢 strong", "APPLY": "🟢 good", "APPLY SMALL": "🟡 moderate", "NEUTRAL": "⚪ weak", "AVOID": "🔴 weak",
+OUTLOOK = {"STRONG APPLY": "🟢 strong", "APPLY": "🟢 good", "APPLY (QIB-only)": "🟢 good (QIB-only)",
+           "APPLY SMALL": "🟡 moderate", "NEUTRAL": "⚪ weak", "AVOID": "🔴 weak",
            "PENDING": "N/A"}
 
 
@@ -263,19 +265,25 @@ def outlook(a: dict) -> str:
 def verdict_label(a: dict, short: bool = False) -> str:
     if closed(a):
         return outlook(a)
-    return ICON[a["verdict"]].split(" (")[0] if short else ICON[a["verdict"]]
+    label = ICON[a["verdict"]]
+    return label.split(" (skip")[0] if short else label
 
 
 # ---------------------------------------------------------------------------
 def final_verdict(a: dict, title: str = "") -> str:
     _, name = _head(a)
+    # QIB-only: there is no GMP, so no GMP / expected-price / profit lines - the note says what it rests on
+    qib_only = a["verdict"] == "APPLY (QIB-only)"
+    demand = [QIB_ONLY_NOTE] if qib_only else [_gmp_line(a), *_expect_lines(a)]
     lines = [f"<b>{verdict_label(a)} — {name}</b>" + (f"\n<i>{e(title)}</i>" if title else ""),
-             _price_line(a), _sub_line(a), _gmp_line(a), *_expect_lines(a), *_allot_lines(a), _profit_line(a),
+             _price_line(a), _sub_line(a), *demand, *_allot_lines(a), "" if qib_only else _profit_line(a),
              _long_term_line(a), _flags_line(a), _scores_line(a) + f" | why: {e(a['verdict_why'])}", _conf_line(a),
              *_backtest_lines(a), FAMILY_TIP, _asof(a), DISCLAIMER]
     return "\n".join(x for x in lines if x)
 
 
+QIB_ONLY_NOTE = ("⚠️ <b>No GMP available (SEBI advisory) — based on QIB demand only.</b> Backtest: 94% listed above "
+                 "issue (n=139), median +26.9%, worst −10.1%; no AVOID filter applied in backtest.")
 APPLY_NOTE = "ℹ️ <b>Lower expected gain than STRONG APPLY</b>: demand and GMP are good, not exceptional."
 
 
@@ -414,8 +422,10 @@ def weekly_summary(week_acc: dict, all_acc: dict, upcoming: list[str], asof: str
     def fmt(a):
         if not a.get("n"):
             return "no listings yet"
-        return (f"{a['n']} IPOs — direction right {a['direction_hit_pct']:.0f}%, inside range {a['in_range_pct']:.0f}%, "
-                f"avg error {a['avg_abs_err_pct']:.1f}% of issue price")
+        line = f"{a['n']} IPOs — direction right {a['direction_hit_pct']:.0f}%"
+        if a.get("in_range_pct") is None:  # only QIB-only verdicts: no price was predicted
+            return line
+        return line + f", inside range {a['in_range_pct']:.0f}%, avg error {a['avg_abs_err_pct']:.1f}% of issue price"
     lines = ["<b>🗓 IPO weekly summary</b>", f"This week: {fmt(week_acc)}", f"All time: {fmt(all_acc)}"]
     if upcoming:
         lines.append("Next week / open: " + e(", ".join(upcoming[:10])))

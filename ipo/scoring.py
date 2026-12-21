@@ -9,6 +9,7 @@ from datetime import date
 from . import allotment, rules
 from .models import IPO, RuleResult
 
+QIB_ONLY = "APPLY (QIB-only)"
 LISTING_RULES = {"R18", "R20", "R21", "R22", "R23", "R24", "R25", "R26", "R28", "R29"}
 
 
@@ -96,6 +97,8 @@ def confidence(ipo: IPO, res: list[RuleResult], lcov: float, qcov: float, pred: 
         pts -= 15; why.append("fundamentals incomplete")
     if by["R27"].status == "WARN":
         pts -= 20; why.append("GMP sources disagree")
+    elif not pred.get("gmp_source"):
+        pts -= 10; why.append("no GMP")
     elif by["R27"].status == "NA":
         pts -= 10; why.append("single GMP source")
     if pred.get("gmp_source") == "manual":
@@ -131,6 +134,9 @@ def verdict(c: dict, lscore: float | None, qib: float | None, adj_gmp: float | N
     s = v["strong_apply"]
     if lscore >= s["listing_min"] and (qib or 0) >= s["qib_min"] and (adj_gmp or 0) >= s["haircut_gmp_min"]:
         return "STRONG APPLY", f"score {lscore:.0f}, QIB {qib:.0f}x, haircut GMP {adj_gmp:.0f}%"
+    qo = v.get("apply_qib_only")
+    if qo and adj_gmp is None and gmp_pct is None and qib is not None and qib >= qo["qib_min"]:
+        return QIB_ONLY, f"QIB {qib:.0f}x, no valid GMP"
     ap = v.get("apply")
     if (ap and qib is not None and qib >= ap["qib_min"] and adj_gmp is not None
             and adj_gmp >= ap["haircut_gmp_min"] and adj_gmp < ap.get("haircut_gmp_max", float("inf"))):

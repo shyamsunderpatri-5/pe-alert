@@ -183,6 +183,9 @@ verdict:
   # 🟢 APPLY (approved 2026-12-15): QIB >= 10x and GMP after the haircut >= 5% of issue price, no AVOID reason,
   # not STRONG APPLY. Lower expected gain than STRONG APPLY. (No upper GMP cap: approved 2026-12-15.)
   apply: {qib_min: 10, haircut_gmp_min: 5}
+  # 🟢 APPLY (QIB-only) (approved 2026-12-21): only when no valid GMP exists, QIB >= 50x, no AVOID reason.
+  # The backtest figures in the alert (messages.QIB_ONLY_NOTE) belong to this threshold.
+  apply_qib_only: {qib_min: 50}
   apply_min: 60
   avoid_below: 50                    # 50–60 = NEUTRAL (skip unless you want a small lottery ticket)
   avoid_qib_below: 2                 # applied only once the final-day QIB number is in

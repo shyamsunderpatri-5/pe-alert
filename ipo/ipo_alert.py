@@ -158,11 +158,11 @@ def log_verdict_gmp(a: dict) -> None:
 
 def store_prediction(a: dict) -> None:
     p, ipo = a["prediction"], a["ipo"]
-    if p.get("base") is None:
+    if p.get("base") is None and a["verdict"] != scoring.QIB_ONLY:  # QIB-only is tracked without a price
         return
     st.save_prediction(IPO.from_json(ipo).key, {
         "name": ipo["name"], "symbol": ipo.get("symbol"), "issue_price": ipo["price_high"],
-        "listing_date": ipo.get("listing_date"), "low": p["low"], "base": p["base"], "high": p["high"],
+        "listing_date": ipo.get("listing_date"), "low": p.get("low"), "base": p.get("base"), "high": p.get("high"),
         "p_above": p.get("p_above"), "verdict": a["verdict"], "listing_score": a["listing_score"],
         "quality_score": a["quality_score"], "confidence": a["confidence"]})
 
@@ -193,8 +193,9 @@ def check_results(f: Fetcher, cfg: dict, ctx: dict, now: datetime, dry_run: bool
 
 
 URGENT = ("final_verdict", "last_call")
-# The ONLY IPO messages: 🟢 STRONG APPLY or 🟢 APPLY on the final bidding day (private chat + shared channel)
-SEND_VERDICTS = {"STRONG APPLY": "strong_apply", "APPLY": "apply"}
+# The ONLY IPO messages: 🟢 STRONG APPLY, 🟢 APPLY or 🟢 APPLY (QIB-only, when no GMP exists) on the final bidding day (private chat + shared channel)
+SEND_VERDICTS = {"STRONG APPLY": "strong_apply", "APPLY": "apply", scoring.QIB_ONLY: "apply_qib"}
+BROKER_NOTE = "Apply now — most brokers close bids ~4:45 PM"
 
 
 def handle_due(ipo: IPO, a: dict, kind: str, d: str, now: datetime, dry_run: bool, cfg: dict | None = None) -> None:
@@ -204,7 +205,7 @@ def handle_due(ipo: IPO, a: dict, kind: str, d: str, now: datetime, dry_run: boo
     the 2:30 PM QIB + GMP are still stored for accuracy and calibration."""
     v = a["verdict"]
     buy = v in SEND_VERDICTS
-    if buy:  # backtest of this verdict bucket, with a 95% CI, shown in the alert
+    if buy and v != scoring.QIB_ONLY:  # backtest of this verdict bucket, with a 95% CI, shown in the alert
         a = dict(a, verdict_backtest=backtest.stats_for(v, cfg or load_config(), now.date()))
     sub = a.get("sub_note") or now.strftime("%H:%M")
     if kind == "final_verdict":
@@ -220,9 +221,11 @@ def handle_due(ipo: IPO, a: dict, kind: str, d: str, now: datetime, dry_run: boo
         already = [x for x in SEND_VERDICTS.values() if not dry_run and st.already_sent(f"{ipo.key}:{x}")]
         upgrade = v == "STRONG APPLY" and "strong_apply" not in already
         if buy and (not already or upgrade):
-            emit(f"{ipo.key}:{SEND_VERDICTS[v]}", messages.final_verdict(
-                a, f"{'Upgraded to' if already else 'Became'} {v} at the last call — bidding closes 5 PM "
-                   f"(subscription as of {sub})"), dry_run, shared=True)
+            title = (f"{'Upgraded to' if already else 'Became'} {v} at the last call — bidding closes 5 PM "
+                     f"(subscription as of {sub})")
+            if v == scoring.QIB_ONLY:
+                title += f"\n{BROKER_NOTE}"
+            emit(f"{ipo.key}:{SEND_VERDICTS[v]}", messages.final_verdict(a, title), dry_run, shared=True)
     elif kind == "listing_preopen" and not dry_run:
         store_prediction(a)      # freshest GMP before listing (accuracy tracking)
     if not buy or kind not in URGENT:

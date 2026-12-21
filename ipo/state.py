@@ -118,7 +118,8 @@ def predictions() -> dict:
 
 
 def accuracy(since: date | None = None) -> dict:
-    rows = [v for v in predictions().values() if v.get("actual") and v["actual"].get("open")]
+    rows = [v for v in predictions().values()
+            if v.get("actual") and v["actual"].get("open") and not v.get("invalid_data")]
     if since:
         rows = [r for r in rows if r["actual"].get("date", "") >= since.isoformat()]
     if not rows:
@@ -128,12 +129,17 @@ def accuracy(since: date | None = None) -> dict:
     for r in rows:
         issue = r["issue_price"]
         act_up = r["actual"]["open"] > issue
-        pred_up = (r.get("p_above") or 0) >= 50 if r.get("p_above") is not None else r["base"] > issue
+        if r.get("p_above") is not None:
+            pred_up = r["p_above"] >= 50
+        else:
+            pred_up = r["base"] > issue if r.get("base") is not None else True  # QIB-only: a buy, no price
         hits += act_up == pred_up
-        in_range += r["low"] <= r["actual"]["open"] <= r["high"]
-        errs.append(abs(r["actual"]["open"] - r["base"]) / issue * 100)
+        if r.get("base") is not None:
+            in_range += r["low"] <= r["actual"]["open"] <= r["high"]
+            errs.append(abs(r["actual"]["open"] - r["base"]) / issue * 100)
     return {"n": len(rows), "direction_hit_pct": round(100 * hits / len(rows), 1),
-            "in_range_pct": round(100 * in_range / len(rows), 1), "avg_abs_err_pct": round(sum(errs) / len(errs), 2)}
+            "in_range_pct": round(100 * in_range / len(errs), 1) if errs else None,
+            "avg_abs_err_pct": round(sum(errs) / len(errs), 2) if errs else None}
 
 
 def week_start(today: date) -> date:
@@ -157,6 +163,8 @@ def verdict_gmp_log() -> dict:
             try:
                 r = json.loads(line)
             except ValueError:
+                continue
+            if r.get("invalid_data"):
                 continue
             if r.get("symbol"):
                 out[r["symbol"]] = r

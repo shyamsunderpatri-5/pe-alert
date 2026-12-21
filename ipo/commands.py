@@ -47,17 +47,21 @@ def handle(text: str, today: date) -> list[str]:
 
     if sub == "accuracy":
         acc = st.accuracy()
-        rows = sorted((p for p in st.predictions().values() if p.get("actual")),
+        rows = sorted((p for p in st.predictions().values() if p.get("actual") and not p.get("invalid_data")),
                       key=lambda p: p["actual"]["date"], reverse=True)[:10]
         lines = ["<b>IPO prediction track record</b>"]
         if not acc.get("n"):
             lines.append("No listed IPOs with a stored prediction yet.")
         else:
-            lines.append(f"{acc['n']} IPOs: direction right {acc['direction_hit_pct']:.0f}%, inside predicted range "
-                         f"{acc['in_range_pct']:.0f}%, avg error {acc['avg_abs_err_pct']:.1f}% of issue price")
+            line = f"{acc['n']} IPOs: direction right {acc['direction_hit_pct']:.0f}%"
+            if acc.get("in_range_pct") is not None:
+                line += (f", inside predicted range {acc['in_range_pct']:.0f}%, avg error "
+                         f"{acc['avg_abs_err_pct']:.1f}% of issue price")
+            lines.append(line)
             for p in rows:
                 o = p["actual"]["open"]
-                lines.append(f"• {messages.e(p['name'])}: predicted ₹{p['base']:,.0f} ({p['verdict']}), opened ₹{o:,.0f} "
+                base = f"₹{p['base']:,.0f}" if p.get("base") is not None else "no price"
+                lines.append(f"• {messages.e(p['name'])}: predicted {base} ({p['verdict']}), opened ₹{o:,.0f} "
                              f"({(o / p['issue_price'] - 1) * 100:+.1f}%)")
         return ["\n".join(lines)]
 

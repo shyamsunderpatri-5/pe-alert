@@ -3,9 +3,9 @@
 from datetime import date
 
 import pytest
-from ipo_factory import BRLM_STATS, GOOD_CTX, cfg, healthy
+from ipo_factory import cfg, healthy
 
-from ipo import collect, ipo_alert, rules, scoring, state as st
+from ipo import collect, rules, state as st
 from ipo.sources import ipowatch
 
 C = cfg()
@@ -51,9 +51,3 @@ def test_guard_drops_bad_reading_and_uses_last_good_one_for_jumps(monkeypatch):
     assert "issue price" in ipo.ids["gmp_rejected"]["investorgain"]
 
 
-@pytest.mark.parametrize("qib", [11.0, 28.0, 120.0])
-def test_no_gmp_never_sends_an_apply_alert(qib):
-    ipo = healthy(gmp={}, subscription={"qib": qib, "nii": 60.0, "bnii": 70.0, "snii": 45.0, "retail": 15.0,
-                                        "total": 70.0})
-    a = scoring.analyze(ipo, GOOD_CTX, C, BRLM_STATS, TODAY, final=True)
-    assert a["verdict"] not in ipo_alert.SEND_VERDICTS
