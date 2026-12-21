@@ -18,13 +18,13 @@ def parse_live(page: str) -> dict[str, dict]:
         if not t or not t[0] or t[0][0].strip().upper() != "IPO NAME":
             continue
         hdr = [h.strip().upper() for h in t[0]]
-        gi = hdr.index("IPO GMP") if "IPO GMP" in hdr else 1
+        gi = hdr.index("IPO GMP") if "IPO GMP" in hdr else None  # never guess a column: it may be the price
         ti = hdr.index("TYPE") if "TYPE" in hdr else None
         ui = hdr.index("LAST UPDATED") if "LAST UPDATED" in hdr else None
         for r in t[1:]:
-            if len(r) <= gi:
+            if gi is not None and len(r) <= gi:
                 continue
-            m = re.search(r"([+-]?)\s*₹?\s*(\d[\d,]*(?:\.\d+)?)", r[gi])
+            m = re.search(r"([+-]?)\s*₹?\s*(\d[\d,]*(?:\.\d+)?)", r[gi]) if gi is not None else None
             gmp = None
             if m:
                 gmp = float(m.group(2).replace(",", "")) * (-1 if m.group(1) == "-" else 1)

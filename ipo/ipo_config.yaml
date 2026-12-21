@@ -136,6 +136,8 @@ rules:
   gmp_pct: {strong: 30, good: 15, weak: 5}
   gmp_trend: {days: 5, rising_pct: 10, falling_pct: -10, falling_sharp_pct: -30, off_peak_pct: 15}   # latest > 15% below the 5-day peak = "falling from peak"
   haircut_gmp_pct: {pass_min: 15, warn_min: 5}
+  # scraped GMP sanity guards: also rejected when equal to the issue / price-band price
+  gmp_guard: {max_pct: 100, max_jump_pp: 50, date_only_max_age_days: 1}
   gmp_disagree_pp: 3.0               # sources more than 3 GMP-% points apart -> lower confidence
   market: {vix_calm: 16, vix_stress: 20, smallcap_30d_fail: -5}
   recent_listings: {count: 10, hot_avg_gain: 10, hot_positive_pct: 70, cold_avg_gain: 0, cold_positive_pct: 50}

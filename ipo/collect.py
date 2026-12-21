@@ -7,6 +7,7 @@ import logging
 import re
 from datetime import date, timedelta
 
+from . import rules
 from . import state as st
 from .config import data_path, now_ist
 from .fetch import Fetcher, FetchError
@@ -183,6 +184,7 @@ def enrich(ipo: IPO, f: Fetcher, cfg: dict, today: date, cg_index: dict, ic_inde
             elif ic.get("revenue") and ipo.sources.get("revenue", "").endswith("(total income)"):
                 if len(ic["revenue"]) == len(ipo.revenue):
                     ipo.revenue, ipo.sources["revenue"] = ic["revenue"], "ipocentral"
+    _guard_gmp(ipo, cfg, today)
     manual = st.manual_gmp(ipo.key, today)
     if manual and not any(v.get("value") is not None for k, v in ipo.gmp.items() if k != "manual"):
         ipo.gmp["manual"] = manual
@@ -197,6 +199,8 @@ def enrich(ipo: IPO, f: Fetcher, cfg: dict, today: date, cg_index: dict, ic_inde
                     if h["source"] == src:
                         daily[h["ts"][:10]] = h["gmp"]
                 g["history"] = sorted(([d, v] for d, v in daily.items()), reverse=True)
+        if src != "manual":  # the trend must not see impossible values either (old bad snapshots included)
+            g["history"] = [h for h in g["history"] if h[1] is not None and not rules.gmp_level_error(h[1], ipo, cfg)]
     if not ipo.gmp:
         ipo.missing.append("gmp")
     if ipo.gmp:
@@ -205,6 +209,19 @@ def enrich(ipo: IPO, f: Fetcher, cfg: dict, today: date, cg_index: dict, ic_inde
     # 4. RHP red flags
     _rhp(ipo, f, cfg, with_rhp)
     return ipo
+
+
+def _guard_gmp(ipo: IPO, cfg: dict, today: date) -> None:
+    """Drop scraped GMP readings that fail the sanity guards (before they are scored or stored)."""
+    stored = st.gmp_history(ipo.key) if ipo.gmp else []
+    for src, g in list(ipo.gmp.items()):
+        prev = next((h["gmp"] for h in reversed(stored)
+                     if h["source"] == src and not rules.gmp_level_error(h["gmp"], ipo, cfg)), None)
+        why = rules.gmp_reject_reason(g["value"], g.get("updated"), prev, ipo, cfg, today)
+        if why:
+            logger.warning("%s: %s GMP rejected: %s", ipo.name, src, why)
+            ipo.ids.setdefault("gmp_rejected", {})[src] = why
+            del ipo.gmp[src]
 
 
 def _rhp(ipo: IPO, f: Fetcher, cfg: dict, with_rhp: bool) -> None:

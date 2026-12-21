@@ -6,6 +6,7 @@ Listing-gain rules: R18, R20–R29. Long-term quality rules: R1–R17, R19.
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from statistics import median
 
 from .models import IPO, RuleResult
@@ -443,6 +444,37 @@ def gmp_day(updated) -> tuple[int, int] | None:
     m = re.search(r"(\d{1,2})[- ]([A-Za-z]{3})", t)
     if m and m.group(2).lower() in _MON:
         return _MON[m.group(2).lower()], int(m.group(1))
+    return None
+
+
+def gmp_level_error(value: float, ipo: IPO, c: dict) -> str | None:
+    """A number that cannot be a GMP: the issue / price-band price itself, or >= the whole issue price."""
+    if any(p and abs(value - p) < 0.005 for p in (ipo.price_low, ipo.price_high)):
+        return f"₹{value:g} is the issue price"
+    if ipo.price_high and value / ipo.price_high * 100 >= c["rules"]["gmp_guard"]["max_pct"]:
+        return f"₹{value:g} is >= {c['rules']['gmp_guard']['max_pct']:g}% of the issue price"
+    return None
+
+
+def gmp_reject_reason(value: float, updated, previous: float | None, ipo: IPO, c: dict, today: date) -> str | None:
+    """Why a scraped GMP reading must not be used (None = usable)."""
+    g = c["rules"]["gmp_guard"]
+    err = gmp_level_error(value, ipo, c)
+    if err:
+        return err
+    if previous is not None and ipo.price_high:
+        jump = abs(value - previous) / ipo.price_high * 100
+        if jump > g["max_jump_pp"]:
+            return f"jumped {jump:.0f} pp from ₹{previous:g}"
+    if not has_time(updated):
+        md = gmp_day(updated)
+        if not md:
+            return "no date or time"
+        d = date(today.year, *md)
+        if d > today + timedelta(days=1):  # a December date read in January
+            d = d.replace(year=today.year - 1)
+        if (today - d).days > g["date_only_max_age_days"]:
+            return f"date-only and old ({updated})"
     return None
 
 
