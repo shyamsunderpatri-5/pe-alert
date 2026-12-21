@@ -164,3 +164,18 @@ def test_cli_failure_sends_failed_alert(monkeypatch):
     monkeypatch.setattr(growth_job, "fail_alert", lambda reason, dry: reasons.append(reason))
     assert growth_job.main(["--pit-auto", "--live-dir", "x"]) == 1
     assert reasons == ["backtest report: RuntimeError: boom"]
+
+
+# -- partial-history companies: counted, and the result without them ----------------------------------------------
+def test_survivorship_section():
+    rows = _rows(n_dates=28, signal="growth")
+    wf = _wf(rows)
+    syms = sorted({r["symbol"] for r in rows})
+    partial = set(syms[:5]) | {"NEVERIN"}
+    for r in rows:
+        r["gate"] = r["symbol"] == syms[0]
+    dropped = [{k: v for k, v in r.items() if k not in ("xu", "uavg")} for r in rows if r["symbol"] not in partial]
+    txt = ab.render(rows, wf, None, CFG, ab.survivorship(rows, wf, partial, dropped, CFG))
+    n = sum(1 for r in rows if r["symbol"] in partial)
+    assert f"included 5 ({n} company-dates), excluded 1 " in txt and f"{n // 5} stopped by the coverage gate" in txt
+    assert "Dropped entirely (retrained)" in txt and "verdict without them:" in txt

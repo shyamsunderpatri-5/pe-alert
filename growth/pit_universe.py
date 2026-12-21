@@ -67,6 +67,19 @@ def _done(facts: dict | None) -> bool:
     return bool(facts.get("pit_failed") or (facts.get("pit_filled") and facts.get("parser", 1) >= nse.PARSER_VERSION))
 
 
+def is_partial(facts: dict | None) -> bool:
+    """The fill read this stock but some filings are missing: those periods are N/A in the backtest."""
+    facts = facts or {}
+    if not facts.get("periods") or facts.get("pit_failed"):
+        return False
+    return facts.get("pit_filled") is False or bool(facts.get("unavailable"))
+
+
+def usable(facts: dict | None) -> bool:
+    """Has history the backtest can use (complete, or partial and left to the coverage gate)."""
+    return bool((facts or {}).get("pit_filled")) or is_partial(facts)
+
+
 def load_pool() -> list[dict]:
     return (store.load_json("pit_pool_IN.json", None) or {}).get("pool") or []
 
@@ -110,7 +123,7 @@ def coverage(dates: list[date]) -> dict[str, dict]:
     """Per as-of date: pool stocks passing the screen vs those whose fundamentals are filled (sample share)."""
     pool = load_pool()
     out = {}
-    filled = {r["symbol"] for r in pool if (store.load_facts("IN", r["symbol"]) or {}).get("pit_filled")}
+    filled = {r["symbol"] for r in pool if usable(store.load_facts("IN", r["symbol"]))}
     for d in dates:
         iso = d.isoformat()
         elig = [r["symbol"] for r in pool if iso in r["dates"]]

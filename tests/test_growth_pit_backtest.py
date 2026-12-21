@@ -194,3 +194,35 @@ def test_refresh_live_stops_out_of_range_but_pit_fill_does_not(monkeypatch):
     assert filled["status"] == "full" and filled["pit_filled"] is True and len(filled["parsed"]) == 3
     assert isinstance(filled["checks"], list)   # data checks ran on the fetch
     assert sum(1 for u in f2.calls if u.endswith(".xml")) == 2   # the first filing was not fetched again
+
+
+# -- a filing that 404s on 2 separate nights is unavailable: the fill counts the stock as done ----------------------
+def test_filing_404_on_two_nights_counts_as_done(monkeypatch):
+    from datetime import date as _date
+    from growth import pipeline, pit_universe
+    from growth.fetch import FetchError
+    from growth.sources import nse
+    from test_growth_sources import INTEGRATED
+    monkeypatch.setattr(nse, "results_index", lambda f, cfg, sym: _index())
+
+    class Gone(_FakeFetcher):
+        def get(self, url, src, kind, as_json=False):
+            if url.endswith("2026-03-31.xml"):
+                self.calls.append(url)
+                raise FetchError("nse: HTTP 404")
+            return super().get(url, src, kind, as_json)
+
+    comp = {"symbol": "HOLE", "name": "Hole Ltd", "isin": "INE1", "listed": None}
+
+    def night(day):
+        f = Gone(INTEGRATED)
+        out = pipeline.refresh_in(f, CFG, comp, None, _date(2026, 12, day), pipeline.Budget(600, 10000), pit=True)
+        return out, sum(1 for u in f.calls if u.endswith("2026-03-31.xml"))
+
+    for _same_night in range(2):
+        facts, asked = night(15)
+        assert asked == 1 and facts["pit_filled"] is False and pit_universe.is_partial(facts)
+    facts, asked = night(16)
+    assert asked == 1 and facts["pit_filled"] is True and facts["unavailable"] == ["I2026-03-31"]
+    assert pit_universe._done(facts) and pit_universe.is_partial(facts)
+    assert night(17)[1] == 0                                     # not asked again

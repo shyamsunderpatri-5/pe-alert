@@ -334,7 +334,10 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
         facts["parsed"] = [i for i in facts["parsed"] if i not in empty]
         facts["parser"] = nse.PARSER_VERSION
     parsed = set(facts["parsed"])
-    todo = [r for r in chosen if r["id"] not in parsed]
+    # fill only: a filing that returned 404 on 2 separate nights is unavailable - not fetched again, counts as done
+    missing = facts.get("missing") or {}                         # filing id -> the dates it returned 404
+    gone = {i for i, days in missing.items() if len(days) >= 2} if pit else set()
+    todo = [r for r in chosen if r["id"] not in parsed and r["id"] not in gone]
     # stage 1 (cheap): the latest filing gives the share count -> market cap; out of range -> stop here
     if facts["status"] in ("new", "out_of_range") and todo and not pit:
         r = todo[0]
@@ -358,7 +361,14 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
             break
         try:
             x = f.get(r["xbrl"], nse.SRC, "filings")
-        except FetchError:
+        except FetchError as exc:
+            if pit and "HTTP 404" in str(exc):
+                days = missing.setdefault(r["id"], [])
+                if today.isoformat() not in days:
+                    days.append(today.isoformat())
+                facts["missing"] = missing
+                if len(days) >= 2:
+                    gone.add(r["id"])
             continue
         _merge(facts, nse.parse_results_xbrl(x, r["filed"], r["basis"], r["xbrl"]))
         facts["parsed"].append(r["id"])
@@ -373,7 +383,10 @@ def refresh_in(f: GrowthFetcher, cfg: dict, comp: dict, sector: str | None, toda
         facts["holdings"] = sorted(hold.values(), key=lambda h: h["date"])
     except FetchError:
         pass
-    facts["status"] = "full" if all(r["id"] in set(facts["parsed"]) for r in chosen) else "partial"
+    have = set(facts["parsed"]) | gone
+    facts["status"] = "full" if all(r["id"] in have for r in chosen) else "partial"
+    if pit:
+        facts["unavailable"] = sorted(r["id"] for r in chosen if r["id"] in gone)
     from . import pit as pit_view, validate  # (`pit` is this function's flag)
     facts["checks"] = validate.run(pit_view.view(facts, None), cfg)  # every fetch: logged + stored
     if validate.blocking(facts["checks"]):

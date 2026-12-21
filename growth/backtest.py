@@ -60,18 +60,20 @@ def _fwd(mkt: str, sym: str, d: date, years: int) -> dict | None:
 
 
 def run(cfg: dict, mkt: str, today: date, manual: dict | None = None, symbols: list[str] | None = None,
-        pit: bool = False) -> list[dict]:
-    """pit=True (India): universe = point-in-time pool stocks with filled history (pit_universe), not today's list."""
+        pit: bool = False, drop: set[str] | None = None, dropped: list | None = None) -> list[dict]:
+    """pit=True (India): universe = point-in-time pool stocks with filled or partial history (pit_universe), not
+    today's list. drop + dropped: the same pass also appends to `dropped` the rows of a universe WITHOUT the `drop`
+    symbols (their peer context rebuilt too)."""
     manual = manual or {}
     syms = symbols if symbols is not None else store.list_facts(mkt)
     if pit:
         from . import pit_universe
         filled = {r["symbol"] for r in pit_universe.load_pool()}
-        syms = [s for s in syms if s in filled and (store.load_facts(mkt, s) or {}).get("pit_filled")]
+        syms = [s for s in syms if s in filled and pit_universe.usable(store.load_facts(mkt, s))]
     horizons = cfg["backtest"]["horizons_in" if mkt == "IN" else "horizons_us"]
     rows_out: list[dict] = []
     for d in as_of_dates(cfg, mkt, today):
-        ctx_rows, members, mcaps = [], [], {}
+        ctx_rows, kept_rows, members, mcaps = [], [], [], {}
         for s in syms:
             facts = store.load_facts(mkt, s)
             if not facts or facts.get("status") in ("excluded", "new"):
@@ -82,25 +84,35 @@ def run(cfg: dict, mkt: str, today: date, manual: dict | None = None, symbols: l
             ok, _why = pipeline.in_universe(mkt, {**facts, "status": "full"}, m, cfg, None, d)
             mcaps[s] = m.get("mcap")
             ctx_rows.append(context.row(f"{mkt}:{s}", facts.get("sector"), m, ok))
+            if drop and s not in drop:
+                kept_rows.append(ctx_rows[-1])
             if ok:
                 members.append(s)
         ctx = context.build(ctx_rows)
-        for s in members:
-            facts = store.load_facts(mkt, s)
-            v, m = pipeline.metrics_for(mkt, facts, d, manual, cfg, backtest=True)
+        ctx_kept = context.build(kept_rows) if drop and dropped is not None else None
+
+        def scored(s, facts, v, m, fwd, ctx):
             a = scoring.analyze(v, [], [], pipeline.company_info(mkt, facts, cfg), ctx, cfg, d, m=m)
-            fwd = {f"h{h}": _fwd(mkt, s, d, h) for h in horizons}
             # red flags were only fetched for live finalists: judge the past without that one reason (flagged)
             why = [w for w in a["not_qualified_because"] if w != "red flags not checked"]
             # announcements (step-change cause) were only fetched live: a pick blocked ONLY by an unchecked jump
             # is reported both ways (qualified strictly / step_unchecked)
             why_ns = [w for w in why if not (w.startswith("revenue step change") and "not checked" in w)]
             why_wo = [w for w in why_ns if not w.startswith("overall ")]  # for re-weighting (walk-forward)
-            rows_out.append({"key": a["key"], "symbol": s, "date": d.isoformat(), "overall": a["overall"],
-                             "cats": {c: a["categories"][c]["score"] for c in a["categories"]},
-                             "qualified": not why, "qualified_if_step_ok": not why_ns, "ok_wo_overall": not why_wo,
-                             "rf_unverified": a["red_flags"] is None, "sector": facts.get("sector"),
-                             "mcap": mcaps.get(s), "confidence": a["confidence"], "fwd": fwd})
+            return {"key": a["key"], "symbol": s, "date": d.isoformat(), "overall": a["overall"],
+                    "cats": {c: a["categories"][c]["score"] for c in a["categories"]},
+                    "qualified": not why, "qualified_if_step_ok": not why_ns, "ok_wo_overall": not why_wo,
+                    "gate": any(w.startswith("insufficient data") for w in why),
+                    "rf_unverified": a["red_flags"] is None, "sector": facts.get("sector"),
+                    "mcap": mcaps.get(s), "confidence": a["confidence"], "fwd": fwd}
+
+        for s in members:
+            facts = store.load_facts(mkt, s)
+            v, m = pipeline.metrics_for(mkt, facts, d, manual, cfg, backtest=True)
+            fwd = {f"h{h}": _fwd(mkt, s, d, h) for h in horizons}
+            rows_out.append(scored(s, facts, v, m, fwd, ctx))
+            if ctx_kept is not None and s not in drop:
+                dropped.append(scored(s, facts, v, m, fwd, ctx_kept))
         logger.info("backtest %s %s: %d companies in universe", mkt, d, len(members))
     p = data_path(f"backtest_rows_{mkt}.jsonl")
     with open(p, "w", encoding="utf-8") as fh:

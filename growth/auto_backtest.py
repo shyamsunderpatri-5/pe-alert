@@ -78,7 +78,30 @@ def components(rows: list[dict], h: int) -> list[dict]:
     return out
 
 
-def render(rows: list[dict], wf: dict, cov: dict | None, cfg: dict) -> str:
+def survivorship(rows: list[dict], wf: dict, partial: set[str], dropped: list[dict], cfg: dict) -> list[str]:
+    """Report section: how the partial-history companies were treated, and the result without them."""
+    mine = [r for r in rows if r["symbol"] in partial]
+    inc = {r["symbol"] for r in mine}
+    picks = [r for r in ba.alert_group(mine, wf["weights"], wf["threshold"]) if r["date"] > wf["train_end"]]
+    L = ["", "<b>Partial history (survivorship check)</b>",
+         f"{len(partial)} companies have filings that could not be read (NSE 404); those periods are N/A.",
+         f"• included {len(inc)} ({len(mine)} company-dates), excluded {len(partial - inc)} "
+         f"(never had 4 quarterly results and passed the universe screen)",
+         f"• of their company-dates: {sum(1 for r in mine if r.get('gate'))} stopped by the coverage gate; "
+         f"{len(picks)} in the out-of-sample alert group"]
+    if not dropped:
+        return L + ["• without them: no rows"]
+    ba.add_universe_excess(dropped, [wf["h"]])
+    w2 = ba.walk_forward(dropped, cfg)
+    L.append("• " + _stat_line("With them", wf["test_alert"]))
+    L.append("• " + _stat_line("Dropped entirely (retrained)", w2["test_alert"]))
+    same = w2["passes"] == wf["passes"]
+    L.append(f"• verdict without them: {'PASS' if w2['passes'] else 'FAIL'} — "
+             + ("same verdict" if same else "⚠ <b>the verdict CHANGES</b>: do not rely on it"))
+    return L
+
+
+def render(rows: list[dict], wf: dict, cov: dict | None, cfg: dict, extra: list[str] | None = None) -> str:
     """The ONE Telegram message (HTML). rows must already carry universe excess (ba.add_universe_excess)."""
     h = wf["h"]
     test = [r for r in rows if r["date"] > wf["train_end"]]
@@ -115,6 +138,7 @@ def render(rows: list[dict], wf: dict, cov: dict | None, cfg: dict) -> str:
         L.append(f"• {c['cat']}: IC {c['ic']:+.3f}, Q5 {_pct(c['q5'])} / Q1 {_pct(c['q1'])} → {c['verdict']}")
     w = ", ".join(f"{k} {v:g}" for k, v in sorted(wf["weights"].items(), key=lambda t: -t[1]))
     thr_note = "" if wf["train"].get("n") else " (default: no threshold had enough picks in training)"
+    L += extra or []
     L += ["", f"Trained weights: {e(w)}", f"Threshold: overall ≥ {wf['threshold']}{thr_note}", "",
           "Rule: PASS needs out-of-sample median vs universe &gt; 0 and the beat-rate CI above 50%."]
     if wf["passes"]:
@@ -138,14 +162,17 @@ def run(cfg: dict, today: date, dry_run: bool, live_dir: Path | None, send: Call
     if not store.load_prices("IN", pipeline.INDEX):
         raise RuntimeError(f"no index prices in {config.DATA_DIR}/prices/IN: copy the price history there first")
     dates = backtest.as_of_dates(cfg, "IN", today)
-    rows = backtest.run(cfg, "IN", today, pipeline.load_manual(), pit=True)
+    partial = {r["symbol"] for r in pit_universe.load_pool()
+               if pit_universe.is_partial(store.load_facts("IN", r["symbol"]))}
+    dropped: list[dict] = []
+    rows = backtest.run(cfg, "IN", today, pipeline.load_manual(), pit=True, drop=partial, dropped=dropped)
     if not rows:
         raise RuntimeError("the point-in-time backtest produced no rows")
     cov = pit_universe.coverage(dates)
     full = ba.report(rows, cfg, cov)       # all horizons, kept on disk; also adds universe excess to rows
     data_path("auto_backtest_report.txt").write_text(full, encoding="utf-8")
     wf = ba.walk_forward(rows, cfg)
-    text = render(rows, wf, cov, cfg)
+    text = render(rows, wf, cov, cfg, survivorship(rows, wf, partial, dropped, cfg) if partial else None)
     now = now_ist()
     prop = proposal(wf, now)
     if dry_run:
