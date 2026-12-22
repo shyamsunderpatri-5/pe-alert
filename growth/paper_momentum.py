@@ -7,6 +7,9 @@
 - Net of 0.2% costs + 0.5% slippage per side and STCG / LTCG on realised gains. Marked every trading day against the
   Nifty 500 and Nifty200 Momentum 30 (price indices).
 
+Two portfolios side by side: "original" (the tested rules) and "clean" (same rules, but each rebalance skips stocks
+on ASM/GSM or trade-to-trade (BE/BZ) and takes the next names until 30).
+
 The job (cron, mornings) brings prices up to yesterday, rebalances when a date has passed, marks the new days and
 sends Telegram (private chat only): one message per rebalance, one performance line per month. The first run starts
 the portfolio at the last close. State: PAPER_STATE_FILE (read by /momentum).
@@ -82,7 +85,7 @@ def tag(st: dict, f: GrowthFetcher, cfg: dict) -> None:
     series = {c["symbol"]: c["series"] for c in lists["companies"]}
     surv = lists["surveillance"]
     out = {}
-    for s in st["pos"]:
+    for s in {*st["pos"], *st["clean"]["pos"]}:
         t = []
         if series.get(s) in ("BE", "BZ"):
             t.append("⚠️T2T")
@@ -103,8 +106,18 @@ def _tag_lines(st: dict) -> list[str]:
     return ["", TAG_KEY] + ([f"Not checked (NSE list unavailable): {', '.join(missing)}"] if missing else [])
 
 
+def not_clean(f: GrowthFetcher, cfg: dict) -> set[str]:
+    """Symbols the "clean" portfolio skips today: BE / BZ series or on ASM / GSM. No list, no rebalance (retried
+    next run): an unfiltered list must never be taken for the clean one."""
+    lists = _lists(f, cfg)
+    if not lists["surveillance"]:
+        raise RuntimeError("ASM/GSM list unavailable: rebalance postponed to the next run")
+    return lists["surveillance"] | {c["symbol"] for c in lists["companies"] if c["series"] in ("BE", "BZ")}
+
+
 # -- selection ----------------------------------------------------------------------------------------------------
-def select(f: GrowthFetcher, cfg: dict, d: date, today: date, budget: pipeline.Budget) -> list[str]:
+def select(f: GrowthFetcher, cfg: dict, d: date, today: date, budget: pipeline.Budget,
+           skip: set[str] = frozenset()) -> list[str]:
     """Top N of the "both" universe on d. Stocks are tried in momentum order, so filings are refreshed only for the
     ones that can make the list."""
     lists = _lists(f, cfg)
@@ -122,6 +135,8 @@ def select(f: GrowthFetcher, cfg: dict, d: date, today: date, budget: pipeline.B
     for _mom, sym in ranked:
         if len(picks) == N:
             break
+        if sym in skip:
+            continue
         if not budget.ok(reserve=400):
             raise RuntimeError(f"selection stopped: {budget.stopped}")
         try:
@@ -198,7 +213,7 @@ def _mom30_close(f: GrowthFetcher, cfg: dict, d: date) -> float | None:
 
 def mark(st: dict, f: GrowthFetcher, cfg: dict, d: date) -> None:
     ix = store.load_prices("IN", pipeline.INDEX, d)
-    m = {"date": d.isoformat(), "value": value(st, d), "n500": alt_backtest._px_at(ix, d),
+    m = {"date": d.isoformat(), "value": value(st, d), "clean": value(st["clean"], d), "n500": alt_backtest._px_at(ix, d),
          "m30": _mom30_close(f, cfg, d)}
     st["marks"] = [x for x in st["marks"] if x["date"] != m["date"]] + [m]
 
@@ -215,27 +230,39 @@ def _ret(marks: list[dict], key: str, base: float | None = None) -> float | None
     return (v[-1] / base - 1) * 100 if v and base else None
 
 
+def _line(marks: list[dict], base: float | None) -> str:
+    """original vs clean vs the two indices over `marks` (portfolios from `base`, default the first value)."""
+    return (f"original {_pct(_ret(marks, 'value', base))} | clean {_pct(_ret(marks, 'clean', base))} | "
+            f"Nifty 500 {_pct(_ret(marks, 'n500'))} | {MOM30} {_pct(_ret(marks, 'm30'))}")
+
+
 def _since_start(st: dict) -> str:
-    mk = st["marks"]
-    return (f"Since {st['start']}: paper {_pct(_ret(mk, 'value', CAPITAL))} | Nifty 500 {_pct(_ret(mk, 'n500'))} | "
-            f"{MOM30} {_pct(_ret(mk, 'm30'))}")
+    return f"Since {st['start']}: {_line(st['marks'], CAPITAL)}"
 
 
-def worst_drawdown(marks: list[dict]) -> float:
+def worst_drawdown(marks: list[dict], key: str = "value") -> float:
     peak, worst = float(CAPITAL), 0.0
     for x in marks:
-        peak = max(peak, x["value"])
-        worst = min(worst, x["value"] / peak - 1)
+        peak = max(peak, x[key])
+        worst = min(worst, x[key] / peak - 1)
     return worst * 100
 
 
-def rebalance_message(st: dict, picks: list[str], new: list[str], out: list[str], d: date, first: bool) -> str:
-    names = [f"{i}. {_tagged(st, s)}" + (" 🆕" if s in new and not first else "") for i, s in enumerate(picks, 1)]
-    lines = [LABEL, f"{'Start' if first else 'Rebalance'} — closes of {d}",
-             f"Virtual value: ₹{value(st, d):,.0f}", "", f"Top {len(picks)} by 12-1 momentum:", *names]
+def _names_block(st: dict, title: str, picks: list[str], new: list[str], out: list[str], first: bool) -> list[str]:
+    lines = ["", title, *[f"{i}. {_tagged(st, s)}" + (" 🆕" if s in new and not first else "")
+                          for i, s in enumerate(picks, 1)]]
     if not first:
-        lines += ["", f"In ({len(new)}): {html.escape(', '.join(new)) or 'none'}",
+        lines += [f"In ({len(new)}): {html.escape(', '.join(new)) or 'none'}",
                   f"Out ({len(out)}): {html.escape(', '.join(out)) or 'none'}"]
+    return lines
+
+
+def rebalance_message(st: dict, original: tuple, clean: tuple, d: date, first: bool) -> str:
+    """original / clean: (picks, bought, sold)."""
+    lines = [LABEL, f"{'Start' if first else 'Rebalance'} — closes of {d}",
+             f"Virtual value: original ₹{value(st, d):,.0f} | clean ₹{value(st['clean'], d):,.0f}"]
+    lines += _names_block(st, f"ORIGINAL — top {len(original[0])} by 12-1 momentum:", *original, first)
+    lines += _names_block(st, f"CLEAN — top {len(clean[0])}, skipping ASM/GSM and T2T:", *clean, first)
     lines += _tag_lines(st)
     return "\n".join(lines)
 
@@ -244,9 +271,17 @@ def monthly_message(st: dict, month: str) -> str:
     mk = [x for x in st["marks"] if x["date"][:7] <= month]
     before = [x for x in mk if x["date"][:7] < month]
     span = before[-1:] + [x for x in mk if x["date"][:7] == month]
-    base = None if before else CAPITAL
-    return "\n".join([LABEL, f"{month}: paper {_pct(_ret(span, 'value', base))} | Nifty 500 {_pct(_ret(span, 'n500'))} | "
-                             f"{MOM30} {_pct(_ret(span, 'm30'))}", _since_start({**st, "marks": mk})])
+    return "\n".join([LABEL, f"{month}: {_line(span, None if before else CAPITAL)}", _since_start({**st, "marks": mk})])
+
+
+def _holdings(st: dict, title: str, pos: dict) -> list[str]:
+    held = []
+    for s, p in pos.items():
+        cur = p.get("now")
+        held.append((None if cur is None else (cur / p["basis"] - 1) * 100, s, p["entry"]))
+    held.sort(key=lambda x: -(x[0] or 0))
+    return ["", f"{title} ({len(held)}), return since bought, after buy costs:",
+            *[f"{_tagged(st, s)} {_pct(r)} (since {e})" for r, s, e in held]]
 
 
 def status(st: dict | None) -> str:
@@ -254,16 +289,13 @@ def status(st: dict | None) -> str:
     if not st or not st.get("marks"):
         return f"{LABEL}\nNot started yet."
     last = st["marks"][-1]
-    held = []
-    for s, p in st["pos"].items():
-        cur = p.get("now")
-        held.append((None if cur is None else (cur / p["basis"] - 1) * 100, s, p["entry"]))
-    held.sort(key=lambda x: -(x[0] or 0))
-    lines = [LABEL, f"As of {last['date']}: ₹{last['value']:,.0f} (start ₹{CAPITAL:,.0f})", _since_start(st),
-             f"Worst drawdown so far: {worst_drawdown(st['marks']):.1f}%",
-             f"Next rebalance: {st['next_rebalance']}", "",
-             f"Holdings ({len(held)}), return since bought, after buy costs:"]
-    lines += [f"{_tagged(st, s)} {_pct(r)} (since {e})" for r, s, e in held]
+    lines = [LABEL, f"As of {last['date']}: original ₹{last['value']:,.0f} | clean ₹{last['clean']:,.0f} "
+             f"(start ₹{CAPITAL:,.0f} each)", _since_start(st),
+             f"Worst drawdown so far: original {worst_drawdown(st['marks']):.1f}% | "
+             f"clean {worst_drawdown(st['marks'], 'clean'):.1f}%",
+             f"Next rebalance: {st['next_rebalance']}"]
+    lines += _holdings(st, "ORIGINAL", st["pos"])
+    lines += _holdings(st, "CLEAN (no ASM/GSM or T2T at rebalance)", st["clean"]["pos"])
     lines += _tag_lines(st)
     lines += ["", "Net of costs, 0.5% slippage and tax on realised gains; indices are price only."]
     return "\n".join(lines)
@@ -289,14 +321,18 @@ def advance(st: dict | None, f: GrowthFetcher, cfg: dict, today: date, budget: p
     def do_rebalance(d: date, first: bool = False) -> None:
         if not _complete_to(d):
             raise RuntimeError(f"price days missing before {d}")
+        skip = not_clean(f, cfg)
         picks = select(f, cfg, d, today, budget)
         new, out = rebalance(st, picks, d)
+        cpicks = select(f, cfg, d, today, budget, skip=skip)
+        cnew, cout = rebalance(st["clean"], cpicks, d)
         st["next_rebalance"] = next_rebalance(cfg, d).isoformat()
         tag(st, f, cfg)
-        st["outbox"].append([f"paper_rebalance_{d}", rebalance_message(st, picks, new, out, d, first)])
+        st["outbox"].append([f"paper_rebalance_{d}", rebalance_message(st, (picks, new, out), (cpicks, cnew, cout), d, first)])
 
     if st is None:
         st = {"start": last.isoformat(), "cash": float(CAPITAL), "gains": {}, "pos": {}, "marks": [], "outbox": [],
+              "clean": {"cash": float(CAPITAL), "gains": {}, "pos": {}},
               "month_done": (last.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")}
         do_rebalance(last, first=True)
         mark(st, f, cfg, last)
@@ -315,8 +351,9 @@ def advance(st: dict | None, f: GrowthFetcher, cfg: dict, today: date, budget: p
             do_rebalance(due)
             mark(st, f, cfg, last)
     tag(st, f, cfg)
-    for s, p in st["pos"].items():
-        p["now"] = p["base"] * _ratio(s, p["entry"], last)
+    for book in (st, st["clean"]):
+        for s, p in book["pos"].items():
+            p["now"] = p["base"] * _ratio(s, p["entry"], last)
     prev = [x["date"][:7] for x in st["marks"] if x["date"][:7] < today.strftime("%Y-%m")]
     if prev and prev[-1] > st["month_done"]:
         st["outbox"].append([f"paper_month_{prev[-1]}", monthly_message(st, prev[-1])])

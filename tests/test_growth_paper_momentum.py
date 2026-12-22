@@ -71,10 +71,10 @@ def market(monkeypatch):
     _prices({"A": {d: 100 * 1.01 ** i for i, d in enumerate(days)}, "B": {d: 100.0 for d in days},
              "_INDEX": {d: 20000.0 for d in days}})
     picks = {"now": ["A"]}
-    monkeypatch.setattr(pm, "select", lambda f, cfg, d, today, budget: list(picks["now"]))
+    monkeypatch.setattr(pm, "select", lambda f, cfg, d, today, budget, skip=(): [s for s in picks["now"] if s not in skip])
     monkeypatch.setattr(pm, "_mom30_close", lambda f, cfg, d: 30000.0)
     monkeypatch.setattr(pm.pipeline, "lists_in", lambda f, cfg: {"companies": [{"symbol": "A", "series": "BE"},
-                        {"symbol": "B", "series": "EQ"}], "sectors": {}, "surveillance": picks.get("surv", set())})
+                        {"symbol": "B", "series": "EQ"}], "sectors": {}, "surveillance": picks.get("surv", {"Z"})})
     return picks
 
 
@@ -108,7 +108,7 @@ def test_every_message_is_labelled_and_status_shows_drawdown(market):
     st = _advance(st, date(2027, 3, 2))
     assert all(t.startswith(pm.LABEL) for _i, t in st["outbox"])
     reply = pm.status(st)
-    assert reply.startswith(pm.LABEL) and "Worst drawdown so far: -0.7%" in reply
+    assert reply.startswith(pm.LABEL) and "Worst drawdown so far: original -0.7% | clean" in reply
     assert "Nifty 500 +0.0%" in reply and "Nifty200 Momentum 30 +0.0%" in reply
     assert pm.status(None).startswith(pm.LABEL)
 
@@ -123,6 +123,28 @@ def test_holdings_are_tagged_in_messages_and_status(market):
     market["surv"] = None
     st = _advance(st, date(2026, 12, 23))
     assert "Not checked (NSE list unavailable): ASM/GSM" in pm.status(st)
+
+
+def test_clean_skips_t2t_and_surveillance_side_by_side(market):
+    market["now"] = ["A", "B"]                                   # A is BE (trade-to-trade)
+    st = _advance(None, date(2026, 12, 22))
+    assert list(st["pos"]) == ["A", "B"] and list(st["clean"]["pos"]) == ["B"]
+    text = st["outbox"][0][1]
+    assert "ORIGINAL — top 2" in text and "CLEAN — top 1" in text
+    st["outbox"] = []
+    st = _advance(st, date(2027, 1, 2))
+    month = st["outbox"][0][1]
+    assert month.startswith(pm.LABEL) and "2026-12: original +" in month and "| clean -0.7% | Nifty 500" in month
+    reply = pm.status(st)
+    assert "ORIGINAL (2)" in reply and "CLEAN (no ASM/GSM or T2T at rebalance) (1)" in reply
+
+
+def test_clean_needs_the_surveillance_list(market):
+    market["surv"] = None
+    with pytest.raises(RuntimeError, match="ASM/GSM list unavailable"):
+        _advance(None, date(2026, 12, 22))
+    market["surv"] = {"B"}
+    assert pm.not_clean(None, load_config()) == {"A", "B"}
 
 
 def test_stale_prices_stop_the_run(market):

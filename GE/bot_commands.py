@@ -377,14 +377,14 @@ def growth_reply(text: str, today: date) -> list[str]:
     return commands.handle(text, today, from_owner=True)
 
 
-def momentum_reply() -> str:
+def momentum_reply() -> list[str]:
     """/momentum: the paper portfolio job's stored state (growth/paper_momentum.py)."""
     import sys
     root = str(Path(__file__).resolve().parent.parent)
     if root not in sys.path:
         sys.path.insert(0, root)
-    from growth import paper_momentum
-    return paper_momentum.status(paper_momentum.load_state())
+    from growth import messages, paper_momentum
+    return messages.split(paper_momentum.status(paper_momentum.load_state()))  # two holding lists: may be long
 
 
 def _handle_message(msg: dict) -> int:
@@ -404,7 +404,8 @@ def _handle_message(msg: dict) -> int:
             logger.info("Command %r handled.", text[:40])
             return 1
         elif cmd == "/momentum":
-            ga.send_telegram(momentum_reply(), parse_mode="HTML")
+            for part in momentum_reply():
+                ga.send_telegram(part, parse_mode="HTML")
             logger.info("Command %r handled.", text[:40])
             return 1
         elif cmd == "/growth":
