@@ -118,7 +118,7 @@ def build_rows(cfg: dict, today: date, manual: dict) -> list[dict]:
             val_ok = m.get("pe") is not None and m["pe"] <= PE_MAX
             rows.append({"symbol": s, "date": d.isoformat(), "fwd": fwd, "hard_ok": hard_ok, "mom": momentum_12_1(adj, d),
                          "streak": st, "ocf_pos": ocf_pos, "val_ok": val_ok, "pe": m.get("pe"),
-                         "pledge_unknown": m.get("pledged") is None,
+                         "pledge_unknown": m.get("pledged") is None, "liq": m.get("liquidity"), "mcap": m.get("mcap"),
                          "path": [[a / p0 if a else None, b / i0 if b else None] for a, b in path]})
         if (i + 1) % 200 == 0:
             logger.info("alt backtest: %d/%d symbols", i + 1, len(syms))

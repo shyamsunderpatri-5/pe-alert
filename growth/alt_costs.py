@@ -50,14 +50,14 @@ def _tax(st: float, lt: float) -> float:
 
 
 class Book:
-    def __init__(self, capital: float, costs: bool, tax: bool):
-        self.cash, self.costs, self.tax = capital, costs, tax
+    def __init__(self, capital: float, costs: bool, tax: bool, slip: float = 0.0):
+        self.cash, self.costs, self.tax, self.slip = capital, costs, tax, slip
         self.pos: dict[str, dict] = {}
         self.gains: dict[int, list[float]] = {}     # fiscal year -> [short-term, long-term] realised so far
         self.turnover = []
 
     def _c(self) -> float:
-        return COST if self.costs else 0.0
+        return COST + self.slip if self.costs else 0.0
 
     def sell(self, sym: str, d: date) -> None:
         p = self.pos.pop(sym)
@@ -75,18 +75,18 @@ class Book:
         return self.cash + sum(p["value"] for p in self.pos.values())
 
 
-def simulate(rows: list[dict], n: int, capital: float, costs: bool, tax: bool) -> dict:
-    """Returns {"marks": [(date, equity)], "turnover": avg share of names replaced per rebalance}."""
+def simulate(rows: list[dict], n: int, capital: float, costs: bool, tax: bool, slip: float = 0.0, pred=None) -> dict:
+    """slip: extra fraction per side on top of COST; pred: extra eligibility filter on a row. Returns {"marks": [(date, equity)], "turnover": avg share of names replaced per rebalance}."""
     by: dict[str, dict[str, dict]] = {}
     for r in rows:
         by.setdefault(r["date"], {})[r["symbol"]] = r
     dates = sorted(by)
-    b = Book(capital, costs, tax)
+    b = Book(capital, costs, tax, slip)
     marks: list[tuple[date, float]] = []
     for i, ds in enumerate(dates):
         d = date.fromisoformat(ds)
         rs = by[ds]
-        pool = sorted((r for r in rs.values() if r["hard_ok"] and r["mom"] is not None), key=lambda r: -r["mom"])
+        pool = sorted((r for r in rs.values() if r["hard_ok"] and r["mom"] is not None and (pred is None or pred(r))), key=lambda r: -r["mom"])
         top = {r["symbol"] for r in pool[:n]}
         if i == 0:
             marks.append((d, b.value()))

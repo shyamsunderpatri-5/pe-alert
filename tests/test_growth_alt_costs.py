@@ -38,3 +38,13 @@ def test_simulate_without_costs_matches_gross_and_costs_reduce():
     assert n[-1][1] < g[-1][1]
     m = ac.metrics(g)
     assert m["mdd"] == 0 and m["cagr"] > 0
+
+
+def test_slippage_and_filter_reduce_and_restrict():
+    rows = [row("2024-02-29", s, m, 1.1) | {"liq": l} for s, m, l in (("A", 3, 1e8), ("B", 2, 1e6), ("C", 1, 1e8))] + \
+           [row("2024-05-31", s, m, 1.1) | {"liq": l} for s, m, l in (("A", 3, 1e8), ("B", 2, 1e6), ("C", 1, 1e8))]
+    plain = ac.simulate(rows, 2, 1000.0, True, False)["marks"][-1][1]
+    slipped = ac.simulate(rows, 2, 1000.0, True, False, slip=0.01)["marks"][-1][1]
+    assert slipped < plain
+    only = ac.simulate(rows, 2, 1000.0, False, False, pred=lambda r: r["liq"] >= 1e8)["marks"][-1][1]
+    assert only == pytest.approx(1000 * 1.1 * 1.1)
