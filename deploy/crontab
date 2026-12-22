@@ -44,6 +44,10 @@ SHELL=/bin/bash
 # run.sh skips other Sundays itself (and reports success to healthchecks.io, so a skip is never "down")
 15 4 * * 0 "$HOME/app/deploy/run.sh" growth-backtest
 
+# PAPER momentum portfolio (virtual money): 08:20 Mon-Sat, after the growth scan. Prices up to the previous day, daily
+# mark vs the indices, rebalance after the last day of Feb/May/Aug/Nov. Telegram (private only): rebalance, monthly line.
+20 8 * * 1-6 "$HOME/app/deploy/run.sh" paper
+
 # Dead-man's switch: pings healthchecks.io every 10 min (deploy/healthchecks.yaml). If the server or cron stops,
 # healthchecks.io alerts you; each job above also reports its own start and exit code.
 */10 * * * * "$HOME/app/deploy/run.sh" heartbeat

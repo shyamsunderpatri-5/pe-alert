@@ -86,6 +86,19 @@ def streak(v: dict, prices: list, adj: list, d: date) -> int:
     return n
 
 
+def screen_row(facts: dict, d: date, manual: dict, cfg: dict) -> tuple[dict, dict] | None:
+    """(point-in-time view, metrics) if the stock is in the universe on d, else None (shared with paper_momentum)."""
+    v, m = pipeline.metrics_for("IN", facts, d, manual, cfg, backtest=True)
+    if m.get("revenue_ttm") is None or sum(1 for p in v["periods"] if p["months"] == 3) < 4:
+        return None
+    ok, _w = pipeline.in_universe("IN", {**facts, "status": "full"}, m, cfg, None, d)
+    return (v, m) if ok else None
+
+
+def hard_filters(v: dict, m: dict) -> bool:
+    return not m.get("pledged") and not any(e["type"] == "going_concern" for e in v.get("events") or [])
+
+
 def build_rows(cfg: dict, today: date, manual: dict) -> list[dict]:
     dates = backtest.as_of_dates(cfg, "IN", today)
     horizons = cfg["backtest"]["horizons_in"]
@@ -99,12 +112,10 @@ def build_rows(cfg: dict, today: date, manual: dict) -> list[dict]:
             continue
         full = store.load_prices("IN", s, adjusted=True)
         for d in dates:
-            v, m = pipeline.metrics_for("IN", facts, d, manual, cfg, backtest=True)
-            if m.get("revenue_ttm") is None or sum(1 for p in v["periods"] if p["months"] == 3) < 4:
+            row = screen_row(facts, d, manual, cfg)
+            if not row:
                 continue
-            ok, _w = pipeline.in_universe("IN", {**facts, "status": "full"}, m, cfg, None, d)
-            if not ok:
-                continue
+            v, m = row
             adj = store.load_prices("IN", s, d, adjusted=True)
             px = store.load_prices("IN", s, d)
             p0, i0 = mt._close_on(full, d), mt._close_on(ix, d)
@@ -112,7 +123,7 @@ def build_rows(cfg: dict, today: date, manual: dict) -> list[dict]:
                 continue
             fwd = {f"h{h}": _fwd(full, ix, p0, i0, d, h) for h in horizons}
             path = [(_px_at(full, _month_end(d, k)), _px_at(ix, _month_end(d, k))) for k in (1, 2, 3)]
-            hard_ok = not m.get("pledged") and not any(e["type"] == "going_concern" for e in v.get("events") or [])
+            hard_ok = hard_filters(v, m)
             st = streak(v, px, adj, d)
             ocf_pos = m.get("ocf") is not None and m["ocf"] > 0
             val_ok = m.get("pe") is not None and m["pe"] <= PE_MAX

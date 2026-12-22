@@ -39,3 +39,7 @@ checks:
     name: Growth backtest (1st Sunday; other Sundays report a skip)
     schedule: "15 4 * * 0"
     grace: 300
+  - slug: paper
+    name: Paper momentum portfolio (virtual)
+    schedule: "20 8 * * 1-6"
+    grace: 180                    # waits up to 1 h for the jobs lock; a rebalance run takes longer
