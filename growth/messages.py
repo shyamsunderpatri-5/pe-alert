@@ -207,6 +207,10 @@ def top_list(rows: list[dict], mkt: str | None, cfg: dict) -> str:
     lines.append("\nHighest scores that do not qualify (why):")
     for a in near[:10]:
         lines.append(f"• <b>{e(a['symbol'])}</b> {_f(a['overall'])} — {e((a['not_qualified_because'] or [''])[0])}")
+    if not near:
+        lines.append("• none: " + ("no company has a score yet" if rows else
+                                   "no scan results stored yet (the nightly scan has not run: it pauses while the "
+                                   "backtest fill is running)"))
     if rows:
         lines.append(f"\nAnalysed {len(rows)} companies | data as of {e(max(a['as_of'] for a in rows))}")
     lines.append(f"<i>{e(cfg['disclaimer'])}</i>")

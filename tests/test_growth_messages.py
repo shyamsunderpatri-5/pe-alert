@@ -178,3 +178,9 @@ def test_massive_403_does_not_block_host(monkeypatch):
     with pytest.raises(fetch.FetchError):
         f.get_bytes("https://api.massive.com/v2/x", "massive", "massive")
     assert "api.massive.com" not in f.blocked_hosts
+
+
+def test_top_list_says_why_the_near_list_is_empty():
+    assert "no scan results stored yet" in messages.top_list([], None, CFG)
+    row = {"symbol": "X", "qualified": False, "overall": None, "not_qualified_because": [], "as_of": "2026-12-01"}
+    assert "no company has a score yet" in messages.top_list([row], "IN", CFG)
