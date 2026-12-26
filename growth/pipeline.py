@@ -641,31 +641,50 @@ def in_universe(mkt: str, facts: dict, m: dict, cfg: dict, surveillance: set | N
 
 
 def analyze_all(mkt: str, cfg: dict, today: date, manual: dict, surveillance: set | None,
-                symbols: list[str] | None = None) -> list[dict]:
-    """Two passes over stored facts (one company in memory at a time): cross-sectional context, then scoring."""
+                symbols: list[str] | None = None, skipped: set | None = None) -> list[dict]:
+    """Two passes over stored facts (one company in memory at a time): cross-sectional context, then scoring.
+    A company that raises is logged, added to `skipped` and left out; more than limits.max_company_error_pct
+    percent of them raises RuntimeError (something systematic, not one bad record)."""
     syms = symbols if symbols is not None else store.list_facts(mkt)
-    rows, members = [], {}
+    rows, members, errors = [], {}, set()
+
+    def skip(s):
+        errors.add(s)
+        logger.exception("%s %s skipped: error", mkt, s)
+
     for s in syms:
-        facts = store.load_facts(mkt, s)
-        if not facts or facts.get("status") in ("excluded", "out_of_range", "new"):
-            continue
-        _v, m = metrics_for(mkt, facts, today, manual, cfg)
-        ok, why = in_universe(mkt, facts, m, cfg, surveillance)
-        members[s] = (ok, why)
-        rows.append(context.row(f"{mkt}:{s}", facts.get("sector"), m, ok))
+        try:
+            facts = store.load_facts(mkt, s)
+            if not facts or facts.get("status") in ("excluded", "out_of_range", "new"):
+                continue
+            _v, m = metrics_for(mkt, facts, today, manual, cfg)
+            ok, why = in_universe(mkt, facts, m, cfg, surveillance)
+            rows.append(context.row(f"{mkt}:{s}", facts.get("sector"), m, ok))
+            members[s] = (ok, why)
+        except Exception:
+            skip(s)
+    total = len(members) + len(errors)
     ctx = context.build(rows)
     store.save_json(f"context_{mkt}.json", {"date": today.isoformat(), **{k: v for k, v in ctx.items() if k != "rs_rank"}})
     out = []
     for s, (ok, why) in members.items():
-        facts = store.load_facts(mkt, s)
-        v, m = metrics_for(mkt, facts, today, manual, cfg)
-        a = scoring.analyze(v, [], [], company_info(mkt, facts, cfg), ctx, cfg, today, m=m)
-        a["in_universe"], a["universe_note"] = ok, why
-        if not ok:  # analysed for /growth SYMBOL, but never alerts
-            a["qualified"] = False
-            a["not_qualified_because"].insert(0, f"outside universe: {why}")
-        store.save_result(mkt, s, a)
-        out.append(a)
-        del facts, v, m
+        try:
+            facts = store.load_facts(mkt, s)
+            v, m = metrics_for(mkt, facts, today, manual, cfg)
+            a = scoring.analyze(v, [], [], company_info(mkt, facts, cfg), ctx, cfg, today, m=m)
+            a["in_universe"], a["universe_note"] = ok, why
+            if not ok:  # analysed for /growth SYMBOL, but never alerts
+                a["qualified"] = False
+                a["not_qualified_because"].insert(0, f"outside universe: {why}")
+            store.save_result(mkt, s, a)
+            out.append(a)
+            del facts, v, m
+        except Exception:
+            skip(s)
+    if skipped is not None:
+        skipped.update(errors)
+    if len(errors) * 100 > total * cfg["limits"]["max_company_error_pct"]:
+        raise RuntimeError(f"{mkt}: {len(errors)} of {total} companies failed analysis "
+                           f"(e.g. {', '.join(sorted(errors)[:5])})")
     out.sort(key=lambda a: -(a["overall"] or 0))
     return out

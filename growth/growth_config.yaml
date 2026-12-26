@@ -301,6 +301,7 @@ schedule:
   failure_alert_max_per_day: 1
 limits:
   night_seconds: 13500
+  max_company_error_pct: 5        # a company that raises in analysis is skipped; above this share the job FAILS
   memory_soft_mb: 250             # stop the current batch (checkpoint) above this peak RSS
   batch_size: 25                  # companies per checkpoint
   finalist_growth_min: 70         # growth score from which a company gets the costly checks (shareholding XBRL,

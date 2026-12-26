@@ -278,7 +278,8 @@ def night(cfg: dict, dry_run: bool, sample: dict | None = None, symbols: list[st
     for m in markets:
         if m == "US" and not secret("SEC_USER_AGENT"):
             continue
-        res = pipeline.analyze_all(m, cfg, today, manual, surv if m == "IN" else None, syms_for[m])
+        skipped: set = set()
+        res = pipeline.analyze_all(m, cfg, today, manual, surv if m == "IN" else None, syms_for[m], skipped)
         enriched = 0
         for a in res:
             g = a["categories"]["growth"]["score"]
@@ -299,7 +300,9 @@ def night(cfg: dict, dry_run: bool, sample: dict | None = None, symbols: list[st
             except Exception:
                 logger.exception("enrich %s failed", a["key"])
         if enriched:
-            res = pipeline.analyze_all(m, cfg, today, manual, surv if m == "IN" else None, syms_for[m])
+            res = pipeline.analyze_all(m, cfg, today, manual, surv if m == "IN" else None, syms_for[m], skipped)
+        if skipped:
+            rep["markets"].setdefault(m, {})["skipped: error"] = sorted(skipped)
         rep["markets"].setdefault(m, {}).update({"analysed": len(res), "in_universe": sum(1 for a in res if a.get("in_universe")),
                                                  "qualified": sum(1 for a in res if a["qualified"]), "enriched": enriched})
         results += res

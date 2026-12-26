@@ -10,9 +10,13 @@ import statistics
 
 def row(key: str, sector: str | None, m: dict, in_universe: bool) -> dict:
     g = m.get("cagr3") if m.get("cagr3") is not None else m.get("ttm_yoy")
-    return {"key": key, "sector": sector, "u": in_universe, "growth": g, "gm": m.get("gm"),
-            "ev_sales": m.get("ev_sales") if m.get("loss_making") else None,
-            "rs_6m": m.get("rs_6m"), "rs_12m": m.get("rs_12m")}
+    r = {"key": key, "sector": sector, "u": in_universe, "growth": g, "gm": m.get("gm"),
+         "ev_sales": m.get("ev_sales") if m.get("loss_making") else None,
+         "rs_6m": m.get("rs_6m"), "rs_12m": m.get("rs_12m")}
+    for f in ("growth", "gm", "ev_sales", "rs_6m", "rs_12m"):
+        if r[f] is not None:
+            math.isnan(r[f])  # TypeError for a non-real value: fails this company here, not the whole universe in build()
+    return r
 
 
 def _pct_ranks(vals: dict[str, float]) -> dict[str, float]:

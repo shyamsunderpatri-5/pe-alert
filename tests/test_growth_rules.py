@@ -307,3 +307,30 @@ def test_negative_ttm_revenue_gives_no_cagr():
         p["revenue"] = -p["revenue"]
     m = metrics.compute(pit.view(f, AS_OF), store.load_prices("IN", "GROWCO"), store.load_prices("IN", "^INDEX"), AS_OF)
     assert m["revenue_ttm"] < 0 and m["cagr3"] is None
+
+
+def test_bad_company_is_skipped_unless_too_many(monkeypatch):
+    from growth import pipeline, store
+    syms = [f"CO{i:02d}" for i in range(40)]
+    for s in syms:
+        write_prices("IN", s)
+        store.save_facts("IN", s, company(symbol=s))
+    real = pipeline.metrics_for
+    bad = {"CO03": "complex", "CO07": "raise"}
+
+    def fake(mkt, facts, *a, **kw):
+        v, m = real(mkt, facts, *a, **kw)
+        kind = bad.get(facts["symbol"])
+        if kind == "raise":
+            raise ValueError("bad record")
+        if kind == "complex":
+            m["cagr3"] = (-8) ** (1 / 3)
+        return v, m
+
+    monkeypatch.setattr(pipeline, "metrics_for", fake)
+    skipped = set()
+    res = pipeline.analyze_all("IN", CFG, AS_OF, {}, None, syms, skipped)   # 2 of 40 = 5%: still passes
+    assert skipped == {"CO03", "CO07"} and len(res) == 38
+    bad["CO11"] = "raise"                                                   # 3 of 40 > 5%
+    with pytest.raises(RuntimeError, match="3 of 40"):
+        pipeline.analyze_all("IN", CFG, AS_OF, {}, None, syms)
