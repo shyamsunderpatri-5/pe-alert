@@ -174,7 +174,7 @@ def compute(view: dict, prices: list, index_prices: list, as_of: date, manual: d
             m["cagr3_basis"] = f"FY{_d(a3['end']).year}→FY{_d(a0['end']).year}"
     if m["cagr3"] is None and end:
         t3 = _ttm(qs, end - timedelta(days=3 * 365), "revenue")
-        if t3 and t3 > 0 and m["revenue_ttm"]:
+        if t3 and t3 > 0 and (m["revenue_ttm"] or 0) > 0:   # negative ** (1/3) is a complex number
             m["cagr3"] = ((m["revenue_ttm"] / t3) ** (1 / 3) - 1) * 100
             m["cagr3_basis"] = "TTM vs 3 yrs earlier"
 

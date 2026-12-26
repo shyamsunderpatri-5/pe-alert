@@ -295,3 +295,15 @@ def test_metrics_never_invent_numbers():
     r = rules.evaluate(m, info(), {}, CFG)
     # only config-based (r9 tailwind) and "checked, nothing found" (r23) can score without financial data
     assert all(x["status"] in ("NA", "SKIP") for x in r if x["id"] not in ("r9", "r23"))
+
+
+def test_negative_ttm_revenue_gives_no_cagr():
+    """negative ** (1/3) is a complex number: it crashed the whole night run (26-Dec-2026)"""
+    write_prices("IN", "GROWCO")
+    from growth import store
+    f = company()
+    f["periods"] = [p for p in f["periods"] if p["months"] == 3]     # no annuals -> the TTM fallback is used
+    for p in f["periods"][-4:]:
+        p["revenue"] = -p["revenue"]
+    m = metrics.compute(pit.view(f, AS_OF), store.load_prices("IN", "GROWCO"), store.load_prices("IN", "^INDEX"), AS_OF)
+    assert m["revenue_ttm"] < 0 and m["cagr3"] is None
